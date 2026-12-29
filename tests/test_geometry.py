@@ -57,6 +57,51 @@ def test_circle_correct_area():
     assert mask.sum() == pytest.approx(expected_area_of_circle, abs=3)
 
 
+def test_rasterize_includes_boundary():
+    mask = geometry.rasterize(np.array([-0.5, 0, 0.5]))
+    assert mask.dtype == bool
+    np.testing.assert_array_equal(mask, [True, True, False])
+
+
+def test_antialias_linear_is_default():
+    d = np.array([-1., -0.25, 0., 0.25, 1.])
+    expected = [1, 0.75, 0.5, 0.25, 0]
+    np.testing.assert_array_equal(geometry.antialias(d, 1), expected)
+    np.testing.assert_array_equal(geometry.antialias(d, 1, method='linear'), expected)
+
+
+def test_antialias_curvature_diagonal_edge():
+    x, y = coordinates.make_xy_grid(9, dx=1)
+    d = (x + y - 0.5) / math.sqrt(2)
+    cover = geometry.antialias(d, 1, method='curvature')
+    # The line cuts off a right triangle with legs of half a pixel.
+    np.testing.assert_allclose(cover[4, 3:7], [1, 7/8, 1/8, 0])
+
+
+def test_antialias_curvature_circle():
+    dx = 0.05
+    x, y = coordinates.make_xy_grid(33, dx=dx)
+    d = geometry.circle_sdf(10*dx, np.hypot(x, y))
+    cover = geometry.antialias(d, dx, method='curvature')
+    assert cover.sum() == pytest.approx(100 * math.pi, abs=0.01)
+    # A convex edge through the pixel center covers less than half a pixel.
+    assert cover[16, 26] == pytest.approx(0.5 - 1/240, abs=0.0001)
+    complement = geometry.antialias(-d, dx, method='curvature')
+    np.testing.assert_allclose(cover + complement, 1)
+
+
+def test_antialias_curvature_flat_region():
+    d = np.full((4, 4), 0.25)
+    np.testing.assert_allclose(geometry.antialias(d, 1, method='curvature'), 0.25)
+
+
+def test_antialias_invalid_method_or_grid():
+    with pytest.raises(ValueError, match='method'):
+        geometry.antialias(np.zeros((3, 3)), 1, method='unknown')
+    with pytest.raises(ValueError, match='2D'):
+        geometry.antialias(np.zeros(3), 1, method='curvature')
+
+
 def test_antialias_circle_correct_area():
     x, y = coordinates.make_xy_grid(256, diameter=2)
     dx = x[0, 1] - x[0, 0]
@@ -97,6 +142,8 @@ def test_sdf_pairing_invariant():
     pairs = [
         (geometry.circle(0.5, r),
          geometry.circle_sdf(0.5, r)),
+        (geometry.offset_circle(0.5, x, y, center=(0.2, -0.1)),
+         geometry.offset_circle_sdf(0.5, x, y, center=(0.2, -0.1))),
         (geometry.annulus(0.2, 0.5, r),
          geometry.annulus_sdf(0.2, 0.5, r)),
         (geometry.rectangle(0.5, x, y, height=0.25, angle=17),
@@ -165,6 +212,12 @@ def test_rectangle_angle_90_swaps_width_and_height():
     assert not vertical[32, 50]
 
 
+def test_offset_circle_sdf():
+    x, y = coordinates.make_xy_grid(32, dx=1)
+    d = geometry.offset_circle_sdf(3, x, y, center=(2, -1))
+    np.testing.assert_allclose(d, np.sqrt((x - 2)**2 + (y + 1)**2) - 3)
+
+
 def test_offset_circle():
     # [-16, 15] grid
     x, y = coordinates.make_xy_grid(32, dx=1)
@@ -211,6 +264,21 @@ def test_rectangle_with_corner_fillets_removes_corners():
 
     assert mask[32, 32]
     assert not mask[12, 12]
+
+
+@pytest.mark.parametrize('grid', [True, False])
+def test_multisample_composed_aperture(grid):
+    x, y = coordinates.make_xy_grid((24, 32), dx=1, grid=grid)
+
+    def aperture(x, y):
+        r, _ = coordinates.cart_to_polar(x, y)
+        return geometry.circle(10, r) & ~geometry.offset_circle(2, x, y, (4, -1))
+
+    def reference(x, y):
+        return (np.hypot(x, y) <= 10) & (np.hypot(x - 4, y + 1) > 2)
+
+    cover = geometry.multisample(aperture, x, y)
+    np.testing.assert_array_equal(cover, geometry.multisample(reference, x, y))
 
 
 def test_multisample_centered_and_matches_antialias():

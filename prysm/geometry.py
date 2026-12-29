@@ -8,8 +8,25 @@ from .mathops import np
 from .coordinates import cart_to_polar, optimize_xy_separable, polar_to_cart
 
 
-def antialias(d, dx):
-    """Convert signed distance to pixel coverage with a one pixel edge ramp.
+def rasterize(d):
+    """Convert signed distance to a binary aperture.
+
+    Parameters
+    ----------
+    d : ndarray
+        signed distance, negative inside the shape
+
+    Returns
+    -------
+    ndarray
+        boolean mask, True inside the shape and on its boundary
+
+    """
+    return d <= 0
+
+
+def antialias(d, dx, *, method='linear'):
+    """Convert signed distance to pixel coverage.
 
     Parameters
     ----------
@@ -17,6 +34,10 @@ def antialias(d, dx):
         signed distance, negative inside the shape, same units as dx
     dx : float
         sample spacing
+    method : {'linear', 'curvature'}, optional
+        'linear' uses a one-pixel ramp. 'curvature' estimates the local
+        edge orientation and curvature on a 2D grid of square pixels with
+        at least two samples per axis.
 
     Returns
     -------
@@ -29,9 +50,51 @@ def antialias(d, dx):
     on distance (union, intersect, subtract) and ramp once; multiplying
     already-ramped masks double counts shared edges.
 
+    The curvature correction assumes one smooth boundary per edge pixel.
+    Finite differences can be unreliable near corners and narrow features.
+
     """
-    coverage = 0.5 - d/dx
+    if method == 'linear':
+        coverage = 0.5 - d/dx
+    elif method == 'curvature':
+        if d.ndim != 2 or min(d.shape) < 2:
+            raise ValueError('curvature requires a 2D grid with at least two samples per axis')
+        coverage = _curvature_coverage(d/dx)
+    else:
+        raise ValueError("method must be 'linear' or 'curvature'")
     return np.minimum(np.maximum(coverage, 0), 1)
+
+
+def _curvature_coverage(d):
+    """Approximate square-pixel coverage from signed distance in pixels."""
+    ny, nx = np.gradient(d)
+    norm = np.hypot(nx, ny)
+    # Only pixels within half a diagonal can straddle the boundary.
+    # Keep the linear ramp wherever the normal is undefined.
+    coverage = 0.5 - d
+    edge = (abs(d) < 2**-0.5) & (norm > 0)
+    norm = np.where(norm == 0, 1, norm)
+    nx /= norm
+    ny /= norm
+    curvature = np.gradient(nx, axis=1) + np.gradient(ny, axis=0)
+
+    # By symmetry, take the normal (a, b) with a >= b >= 0. The tangent
+    # cuts a trapezoid or a triangle from the unit square.
+    x, y = abs(nx[edge]), abs(ny[edge])
+    a, b = np.maximum(x, y), np.minimum(x, y)
+    u = abs(d[edge])
+    depth = np.maximum((a + b) / 2 - u, 0)
+    triangle = u > (a - b) / 2
+    length = np.where(triangle, depth / np.where(b == 0, 1, a*b), 1/a)
+    area = np.where(triangle, depth * length / 2, 0.5 - u/a)
+    area = np.where(d[edge] < 0, 1 - area, area)
+
+    # Integrate the normal displacement k*t^2/2 along the clipped tangent,
+    # measuring t from the point closest to the pixel center.
+    t0 = (b*u - 0.5) / a
+    t1 = t0 + length
+    coverage[edge] = area - curvature[edge] * (t1**3 - t0**3) / 6
+    return coverage
 
 
 def union(*ds):
@@ -94,12 +157,12 @@ def subtract(d1, d2):
 
 
 def multisample(func, x, y, samples=8):
-    """Anti-alias a membership function by multisampling within edge pixels.
+    """Anti-alias a function by multisampling within edge pixels.
 
     Parameters
     ----------
     func : callable
-        func(x, y) -> ndarray, membership of the shape, bool or 0/1 float
+        func(x, y) -> ndarray, True-like inside, False-like outside
     x : ndarray
         x spatial coordinates, 2D or 1D
     y : ndarray
@@ -110,7 +173,7 @@ def multisample(func, x, y, samples=8):
     Returns
     -------
     ndarray
-        coverage; edge pixels carry the mean of samples x samples subsamples
+        multisample anti-aliased evaluation of func on grid (x,y)
 
     Notes
     -----
@@ -126,7 +189,8 @@ def multisample(func, x, y, samples=8):
     yr = y.ravel()
     dx = float(xr[1] - xr[0])
     dy = float(yr[1] - yr[0])
-    cover = func(x, y).astype(config.precision)
+    # Keep both axes 2D so cart_to_polar recognizes a grid.
+    cover = func(xr[None, :], yr[:, None]).astype(config.precision)
     # edge pixels: any disagreement within the 3x3 neighborhood
     N0, N1 = cover.shape
     p = np.pad(cover, 1, mode='edge')
@@ -245,7 +309,7 @@ def rectangle(width, x, y, height=None, angle=0):
         binary mask, 1 inside the rectangle and 0 outside
 
     """
-    return rectangle_sdf(width, x, y, height=height, angle=angle) <= 0
+    return rasterize(rectangle_sdf(width, x, y, height=height, angle=angle))
 
 
 def rotated_ellipse_sdf(width_major, width_minor, x, y, major_axis_angle=0):
@@ -312,7 +376,8 @@ def rotated_ellipse(width_major, width_minor, x, y, major_axis_angle=0):
         binary mask, 1 inside the ellipse and 0 outside
 
     """
-    return rotated_ellipse_sdf(width_major, width_minor, x, y, major_axis_angle=major_axis_angle) <= 0
+    d = rotated_ellipse_sdf(width_major, width_minor, x, y, major_axis_angle=major_axis_angle)
+    return rasterize(d)
 
 
 def square(x, y):
@@ -369,7 +434,7 @@ def circle(radius, r):
         binary mask, 1 inside the radius and 0 outside
 
     """
-    return circle_sdf(radius, r) <= 0
+    return rasterize(circle_sdf(radius, r))
 
 
 def annulus_sdf(rin, rout, r):
@@ -413,7 +478,7 @@ def annulus(rin, rout, r):
         binary mask, 1 between the radii and 0 outside
 
     """
-    return annulus_sdf(rin, rout, r) <= 0
+    return rasterize(annulus_sdf(rin, rout, r))
 
 
 def polygon_sdf(vertices, x, y):
@@ -515,7 +580,7 @@ def regular_polygon(sides, radius, x, y, center=(0, 0), rotation=0):
         binary mask, 1 inside the polygon and 0 outside
 
     """
-    return regular_polygon_sdf(sides, radius, x, y, center=center, rotation=rotation) <= 0
+    return rasterize(regular_polygon_sdf(sides, radius, x, y, center=center, rotation=rotation))
 
 
 def _generate_vertices(sides, radius=1, center=(0, 0), rotation=0):
@@ -620,8 +685,34 @@ def spider(vanes, width, x, y, rotation=0, center=(0, 0), rotation_is_rad=False)
         binary mask, 1 inside the vanes and 0 outside
 
     """
-    return spider_sdf(vanes, width, x, y, rotation=rotation, center=center,
-                      rotation_is_rad=rotation_is_rad) <= 0
+    d = spider_sdf(vanes, width, x, y, rotation=rotation, center=center,
+                   rotation_is_rad=rotation_is_rad)
+    return rasterize(d)
+
+
+def offset_circle_sdf(radius, x, y, center):
+    """Signed distance to an offset circle, negative inside.
+
+    Parameters
+    ----------
+    radius : float
+        radius of the circle, same units as x and y
+    x : ndarray
+        array of x coordinates
+    y : ndarray
+        array of y coordinates
+    center : tuple
+        (x, y) coordinates of the circle center
+
+    Returns
+    -------
+    ndarray
+        signed distance
+
+    """
+    x, y = optimize_xy_separable(x, y)
+    r = np.hypot(x - center[0], y - center[1])
+    return circle_sdf(radius, r)
 
 
 def offset_circle(radius, x, y, center):
@@ -644,13 +735,7 @@ def offset_circle(radius, x, y, center):
         ndarray containing the boolean mask
 
     """
-    x, y = optimize_xy_separable(x, y)
-    # no in-place ops, x, y are shared memory
-    x = x - center[0]
-    y = y - center[1]
-    # not cart to polar; computing theta is waste work
-    r = np.hypot(x, y)
-    return circle(radius, r)
+    return rasterize(offset_circle_sdf(radius, x, y, center))
 
 
 def rectangle_with_corner_fillets_sdf(width, height, cradius, x, y, center=(0, 0), rotation=0):
@@ -722,5 +807,6 @@ def rectangle_with_corner_fillets(width, height, cradius, x, y, center=(0, 0), r
         binary mask, 1 inside the "squircle" and 0 outside
 
     """
-    return rectangle_with_corner_fillets_sdf(width, height, cradius, x, y,
-                                             center=center, rotation=rotation) <= 0
+    d = rectangle_with_corner_fillets_sdf(width, height, cradius, x, y,
+                                          center=center, rotation=rotation)
+    return rasterize(d)

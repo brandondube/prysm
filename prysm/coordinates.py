@@ -32,13 +32,16 @@ def optimize_xy_separable(x, y):
     If the calculation is separable, this can be reduced to 2N by using numpy
     broadcast functionality and two 1D calculations.
 
+    Higher-dimensional inputs, such as batches of subpixel grids, pass
+    through unchanged.
+
     """
     if x.ndim == 2:
         # assume same dimensionality of x and y
         # second indexing converts y to a broadcasted column vector
         x = x[0, :]
         y = y[:, 0][:, np.newaxis]
-    else:
+    elif x.ndim == 1:
         x = x.reshape(1, -1)
         y = y.reshape(-1, 1)
 
