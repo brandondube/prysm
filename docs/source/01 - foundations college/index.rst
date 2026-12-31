@@ -2,7 +2,10 @@
 Foundations College
 *******************
 
-The substrate every other college assumes: grids, coordinates, units, RichData, plotting, backends, and IO.
+The first two notebooks cover how prysm works, coordinates, grids and units.
+If you want to do a diffraction calculation you can go straight from 102 to
+:doc:`the first diffraction model <../03 - diffraction and physical optics college/101 - a first diffraction model>`.
+103 and 104 cover plotting, I/O, backends and precision.
 
 .. toctree::
     :maxdepth: 1
