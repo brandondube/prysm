@@ -8,10 +8,6 @@ from prysm.x.optym.sample_problems import (
     RastriginProblem,
     RosenbrockProblem,
     SphereProblem,
-    himmelblau as himmelblau_from_module,
-    rastrigin as rastrigin_from_module,
-    rosenbrock as rosenbrock_from_module,
-    sphere as sphere_from_module,
 )
 
 
@@ -106,43 +102,16 @@ def test_sample_problem_classes_provide_analytic_hooks(problem, func, x, v):
     )
 
 
-def test_sphere_minimum():
-    x = np.zeros(4)
-    f, g = sphere(x)
+@pytest.mark.parametrize('func, x', [
+    (sphere, np.zeros((2, 3))),
+    (rosenbrock, np.ones((2, 3))),
+    (rastrigin, np.zeros((2, 3))),
+    (himmelblau, np.array([[3.0, 2.0]])),
+])
+def test_sample_problem_minimum(func, x):
+    f, g = func(x)
     np.testing.assert_allclose(f, 0)
-    np.testing.assert_allclose(g, 0)
-
-
-def test_rosenbrock_minimum():
-    x = np.ones(5)
-    f, g = rosenbrock(x)
-    np.testing.assert_allclose(f, 0)
-    np.testing.assert_allclose(g, 0)
-
-
-def test_rastrigin_minimum():
-    x = np.zeros((2, 3))
-    f, g = rastrigin(x)
-    np.testing.assert_allclose(f, 0)
-    np.testing.assert_allclose(g, 0)
-
-
-def test_himmelblau_minimum():
-    x = np.array([3.0, 2.0])
-    f, g = himmelblau(x)
-    np.testing.assert_allclose(f, 0)
-    np.testing.assert_allclose(g, 0)
-
-
-def test_sample_problems_preserve_gradient_shape():
-    for func, x in [
-        (sphere, np.zeros((2, 3))),
-        (rosenbrock, np.ones((2, 3))),
-        (rastrigin, np.zeros((2, 3))),
-        (himmelblau, np.zeros((1, 2))),
-    ]:
-        _, g = func(x)
-        assert g.shape == x.shape
+    np.testing.assert_allclose(g, np.zeros_like(x))
 
 
 def test_sample_problems_reject_invalid_dimensions():

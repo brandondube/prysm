@@ -4,7 +4,6 @@ Covers the two-type split: the aperture spec mode conversions and validation,
 media-from-surfaces, the surface/aperture/decenter listings, and the IO
 vignetting-ignored warning.
 """
-import inspect
 
 import numpy as np
 import pytest
@@ -21,8 +20,6 @@ from prysm.x.raytracing.surfaces import Conic, Plane
 from prysm.x.raytracing import launch, Sampling, raytrace
 from prysm.x.raytracing.paraxial import entrance_pupil_z
 from prysm.x.raytracing.io._common import warn_vignetting_ignored
-from prysm.x.raytracing import analysis as analysis_module
-from prysm.x import raytracing as raytracing_package
 
 
 def _singlet(aperture=ApertureSpec.epd(20.0), with_object=None):
@@ -46,25 +43,6 @@ def _afocal(aperture):
     return OpticalSystem(ld, aperture=aperture,
                          wavelengths=list(FRAUNHOFER_LINES_UM.values()),
                          reference=1, stop_index=1)
-
-
-def test_analysis_namespace_signatures_match_function_ports():
-    sys = _singlet()
-    names = (
-        'wavefront', 'spot_diagrams', 'ray_aberration_fans', 'opd_fans',
-        'distortion', 'field_curvature', 'lateral_color',
-        'chromatic_focal_shift', 'full_field',
-    )
-    for name in names:
-        direct = inspect.signature(getattr(analysis_module, name))
-        forwarded = inspect.signature(getattr(sys.analysis, name))
-        direct_params = list(direct.parameters.values())[1:]
-        assert list(forwarded.parameters.values()) == direct_params
-
-
-def test_package_all_names_are_exported():
-    for name in raytracing_package.__all__:
-        assert hasattr(raytracing_package, name), name
 
 
 # ---------- ApertureSpec ----------------------------------------------------

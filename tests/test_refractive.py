@@ -8,14 +8,8 @@ WVL = .587725
 C7980_ND = 1.458461
 
 
-def test_cauchy_accuracy_C7980():
-    # from wikipedia datasheet
-    coefs = [
-        1.4580,
-        0.00354,
-    ]
-    estimated = refractive.cauchy(WVL, coefs[0], *coefs[1:])
-    assert estimated == pytest.approx(C7980_ND, abs=0.05)
+def test_cauchy_includes_higher_order_dispersion():
+    assert refractive.cauchy(0.5, 1.5, 0.01, 0.001) == pytest.approx(1.556)
 
 
 def test_sellmeier_accuracy_C7980():

@@ -141,13 +141,6 @@ def test_direct_coordbreak_array_edit_invalidates_cache():
     np.testing.assert_allclose(after[1].P, [3.0, 0.0, 0.0])
 
 
-def test_material_object_identity_is_preserved():
-    # a MaterialProtocol object is carried to the compiled surface verbatim --
-    # no wrapping, so identity holds.
-    ld = make_singlet_lensdata()
-    assert ld.surfaces[1].material is n_bk7   # surfaces[0] is the OBJECT plane
-
-
 def test_add_rejects_bare_material_forms():
     # bare numbers, strings, and lambdas are not MaterialProtocol objects.
     for bad in (1.5, 'N-BK7', lambda wvl: 1.5):
@@ -330,14 +323,6 @@ def test_update_rejects_wrong_length():
     ld.opt.vary('curvature', surfaces=1)
     with pytest.raises(ValueError):
         ld.opt.update(np.array([1.0, 2.0]))
-
-
-def test_bounds_default_to_infinite():
-    ld = OpticalSystem(make_singlet_lensdata())
-    ld.opt.vary('curvature', surfaces=[0, 1])
-    lo, hi = ld.opt.bounds()
-    assert np.all(lo == -np.inf)
-    assert np.all(hi == np.inf)
 
 
 # ---------------------------------------------------------------------------

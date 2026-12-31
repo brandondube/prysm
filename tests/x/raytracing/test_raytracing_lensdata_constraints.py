@@ -26,35 +26,17 @@ def make_triplet():
 # surfaces= selector forms
 # ---------------------------------------------------------------------------
 
-def test_selector_int():
+@pytest.mark.parametrize('selector, radii', [
+    (2, [-80]),
+    ([1, 3, 5], [50, 40, 80]),
+    (slice(1, 4), [50, -80, 40]),
+    ('all', [50, -80, 40, -40, 80, -50]),
+    (-2, [-50]),
+])
+def test_selector_packs_selected_curvatures(selector, radii):
     ld = make_triplet()
-    ld.opt.vary('curvature', surfaces=2)
-    assert len(ld.opt.pack()) == 1
-
-
-def test_selector_list():
-    ld = make_triplet()
-    ld.opt.vary('curvature', surfaces=[1, 3, 5])   # three of the six conics
-    assert len(ld.opt.pack()) == 3
-
-
-def test_selector_slice():
-    ld = make_triplet()
-    ld.opt.vary('curvature', surfaces=slice(1, 4))
-    assert len(ld.opt.pack()) == 3
-
-
-def test_selector_all_skips_planes():
-    ld = make_triplet()
-    ld.opt.vary('curvature', surfaces='all')
-    # 6 conics have curvature; the eval plane does not
-    assert len(ld.opt.pack()) == 6
-
-
-def test_selector_negative_index():
-    ld = make_triplet()
-    ld.opt.vary('curvature', surfaces=-2)  # last conic
-    np.testing.assert_allclose(ld.opt.pack(), [1.0 / -50.0])
+    ld.opt.vary('curvature', surfaces=selector)
+    np.testing.assert_allclose(ld.opt.pack(), 1 / np.array(radii))
 
 
 # ---------------------------------------------------------------------------
@@ -83,8 +65,8 @@ def test_unconstrained_free_dof_is_infinite():
     ld = make_triplet()
     ld.opt.vary('curvature', surfaces=1)
     lo, hi = ld.opt.bounds()
-    assert np.isinf(lo[0]) and lo[0] < 0
-    assert np.isinf(hi[0])
+    np.testing.assert_array_equal(lo, [-np.inf])
+    np.testing.assert_array_equal(hi, [np.inf])
 
 
 # ---------------------------------------------------------------------------

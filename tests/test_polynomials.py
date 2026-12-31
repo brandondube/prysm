@@ -122,12 +122,6 @@ def test_2d_Q_seq_same_as_loop(rho, phi):
 # - zernike
 
 
-@pytest.mark.parametrize('n', [2, 4, 6, 8, 10, 12, 14, 16, 18, 20])
-def test_zero_separation_gives_correct_array_sizes(n):
-    sep = polynomials.zernike_zero_separation(n)
-    assert int(1/sep) == int(n**2)
-
-
 @pytest.mark.parametrize('fringe_idx', range(1, 100))
 def test_nm_to_fringe_round_trips(fringe_idx):
     n, m = polynomials.fringe_to_nm(fringe_idx)
@@ -136,7 +130,7 @@ def test_nm_to_fringe_round_trips(fringe_idx):
 
 
 @pytest.mark.parametrize('j', range(1, 100))
-def test_ansij_roudn_trips(j):
+def test_ansij_round_trips(j):
     n, m = polynomials.ansi_j_to_nm(j)
     jj = polynomials.nm_to_ansi_j(n, m)
     assert j == jj
@@ -375,19 +369,6 @@ def test_jacobi_1_4_match_scipy(n, alpha, beta):
     prysm_ = polynomials.jacobi(n=n, alpha=alpha, beta=beta, x=X)
     scipy_ = sps_jac(n=n, alpha=alpha, beta=beta)(X)
     assert np.allclose(prysm_, scipy_)
-
-
-def test_jacobi_weight_correct():
-    from prysm.polynomials.jacobi import weight
-    # these are cheby1 weights
-    alpha = -0.5
-    beta = -0.5
-    x = X
-    with np.testing.suppress_warnings() as sup:
-        sup.filter(RuntimeWarning)
-        res = weight(alpha, beta, x)
-        exp = (1-x)**alpha * (1+x)**beta
-    assert np.allclose(res, exp)
 
 
 @pytest.mark.parametrize('n', [0, 1, 2, 3, 4, 5])

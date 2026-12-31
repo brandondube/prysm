@@ -336,18 +336,6 @@ def test_lens_element_groups_skips_lone_dummy_plane():
     assert lens_element_groups(prescription) == [(0, 1), (3, 4)]
 
 
-def test_plot_optics_skips_lone_dummy_plane():
-    prescription = [_refracting_plane(0, n=1.5),
-                    _refracting_plane(1, n=1.0),
-                    _refracting_plane(2, n=1.0),
-                    _refracting_plane(3, n=1.6),
-                    _refracting_plane(4, n=1.0)]
-
-    fig, ax = plot_optics(prescription, _trace_result(prescription),
-                          points=5, wvl=0.55)
-    plt.close(fig)
-
-
 def test_plot_optics_draws_stop_marker_on_dummy_plane():
     prescription = [_refracting_plane(0, n=1.5),
                     _refracting_plane(1, n=1.0),

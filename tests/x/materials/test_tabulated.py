@@ -19,6 +19,8 @@ def test_tabulated_material_interpolates_n_and_k():
         k_interpolation='log',
     )
     assert material.n(0.5) == pytest.approx(1.45)
+    assert material.page_info['rangeMin'] == 0.4
+    assert material.page_info['rangeMax'] == 0.8
     assert material.k(0.5) == pytest.approx(np.sqrt(1e-7))
     nk = material.nk([0.4, 0.8])
     np.testing.assert_allclose(nk, [1.4 + 1e-4j, 1.6 + 1e-2j])

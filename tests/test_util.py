@@ -2,22 +2,18 @@
 import pytest
 
 import numpy as np
-from matplotlib import pyplot as plt
 
 from prysm import util
 
-ARR_SIZE = 32
 
-
-def test_rms_is_zero_for_single_value_array():
-    arr = np.ones((ARR_SIZE, ARR_SIZE))
-    assert util.rms(arr) == pytest.approx(1)
+def test_rms_ignores_nonfinite_samples():
+    assert util.rms(np.array([-3, 4, np.nan, np.inf])) == pytest.approx(np.sqrt(12.5))
 
 
 def test_ecdf_binary_distribution():
-    x = np.asarray([0, 0, 0, 1, 1, 1])
-    x, y = util.ecdf(x)
-    assert np.allclose(np.unique(x), np.asarray([0, 1]))  # TODO: more rigorous tests.
+    x, y = util.ecdf([1, 0, 1, 0])
+    np.testing.assert_array_equal(x, [0, 0, 1, 1])
+    np.testing.assert_array_equal(y, [0.25, 0.5, 0.75, 1])
 
 
 def test_sort_xy():

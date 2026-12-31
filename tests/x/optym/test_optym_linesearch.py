@@ -30,6 +30,7 @@ def test_ls_strong_wolfe_optimal_alpha_one_on_identity_quadratic():
     np.testing.assert_allclose(alpha, 1.0)
     np.testing.assert_allclose(phi_a, 0.0, atol=1e-12)
     assert _wolfe_holds(fg, xk, pk, alpha, phi_a, derphi_a)
+    np.testing.assert_allclose(g_a, xk + alpha * pk)
 
 
 def test_ls_strong_wolfe_brackets_and_zooms_when_alpha_one_overshoots():
@@ -106,32 +107,14 @@ def test_ls_strong_wolfe_accepts_cap_when_curvature_unreachable():
 
 def test_ls_strong_wolfe_uses_supplied_fgk():
     """If the caller passes fgk, ls_strong_wolfe must not re-evaluate fg at xk."""
-    calls = {'n': 0}
+    xk = np.array([1.0, -2.0])
 
     def fg(x):
-        calls['n'] += 1
+        assert not np.array_equal(x, xk)
         return float(0.5 * np.sum(x * x)), x
 
-    xk = np.array([1.0, -2.0])
-    pk = -xk
-    pre = fg(xk)
-    calls['n'] = 0
-    ls_strong_wolfe(fg, xk, pk, fg_at_xk=pre)
-    # at least one fg call (at the trial alpha); none at xk
-    assert calls['n'] >= 1
-
-
-def test_ls_strong_wolfe_returns_gradient_at_accepted_alpha():
-    """ls_strong_wolfe's fourth return value is g(xk + alpha*pk); callers
-    that step in direction pk can reuse it and skip a redundant fg."""
-    def fg(x):
-        return float(0.5 * np.sum(x * x)), x
-
-    xk = np.array([1.0, -2.0])
-    pk = -xk
-    alpha, _, _, g_a = ls_strong_wolfe(fg, xk, pk)
-    assert g_a is not None
-    np.testing.assert_allclose(g_a, xk + alpha * pk)
+    alpha, _, _, _ = ls_strong_wolfe(fg, xk, -xk, fg_at_xk=(2.5, xk))
+    assert alpha == 1.0
 
 
 def test_ls_strong_wolfe_returns_none_gradient_on_failure():

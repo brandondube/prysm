@@ -19,18 +19,17 @@ def test_decomposite_recomposite_inverse(cfa):
     assert (data == rev).all()
 
 
-@pytest.mark.parametrize('cfa', TEST_CFAs)
-def test_composite_does_nothing_if_all_same_data(cfa):
-    data = np.random.rand(N, N)
-    fwd = bayer.composite_bayer(data, data, data, data, cfa=cfa)
-    assert (fwd == data).all()
-
-
-@pytest.mark.parametrize('cfa', TEST_CFAs)
-def test_demosaic_malvar_right_shape(cfa):
-    data = np.random.rand(N, N)
-    trichrom = bayer.demosaic_malvar(data, cfa)
-    assert trichrom.shape == (N, N, 3)
+@pytest.mark.parametrize('cfa, tile', [
+    ('rggb', [[1, 2], [2, 3]]),
+    ('bggr', [[3, 2], [2, 1]]),
+])
+def test_uniform_color_mosaic_and_demosaic(cfa, tile):
+    plane = np.ones((10, 10))
+    raw = bayer.composite_bayer(plane, 2*plane, 2*plane, 3*plane, cfa=cfa)
+    np.testing.assert_array_equal(raw, np.tile(tile, (5, 5)))
+    rgb = bayer.demosaic_malvar(raw, cfa)
+    # The 5x5 filters touch the boundary in the outer two rows and columns.
+    np.testing.assert_array_equal(rgb[2:-2, 2:-2], np.tile([1, 2, 3], (6, 6, 1)))
 
 
 def test_wb_prescale_applies_cfa_order_in_place():

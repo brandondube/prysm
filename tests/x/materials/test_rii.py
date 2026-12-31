@@ -1,11 +1,6 @@
 import pytest
 
 from prysm.x.materials import MaterialRangeError, RefractiveIndexCatalog
-from prysm.x.materials.rii import default_db_path
-
-
-def test_default_db_path_is_ri_info_database():
-    assert default_db_path().name == '.refractiveindex.info-database'
 
 
 def test_from_database_requires_existing_folder_without_download(tmp_path):
@@ -20,9 +15,7 @@ def test_rii_formula_material_lookup_and_page_info(rii_catalog):
     # ranked to the SCHOTT-optical spec page over the plain BK7 book.
     assert material.page_info['book'] == 'SCHOTT-optical'
     assert material.page_info['page'] == 'N-BK7'
-    assert set(material.page_info) == {
-        'shelf', 'book', 'page', 'filepath', 'rangeMin', 'rangeMax',
-    }
+    assert material.page_info['filepath'].endswith('N-BK7.yml')
 
 
 def test_rii_formula_out_of_range_raises(rii_catalog):

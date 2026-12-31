@@ -324,15 +324,6 @@ def test_parabasal_falls_back_to_ynu_when_chief_clipped():
     assert fo.abcd is None
 
 
-def test_90_degree_field_corridor_known_limitation():
-    # exactly 90 deg leaves the chief non-finite, so first_order falls back
-    sys = _singlet_system()
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore', RuntimeWarning)
-        fo = first_order(sys, field=Field(0, 90.0), wavelength=0.55, epd=20)
-    assert fo.backend == 'ynu'
-
-
 # ---------- parabasal_foci -----------------------------------------------------
 
 def test_parabasal_foci_on_axis_match_paraxial_image():

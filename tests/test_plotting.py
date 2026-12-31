@@ -8,11 +8,11 @@ from matplotlib import pyplot as plt  # NOQA
 from prysm import plotting  # NOQA
 
 
-def test_share_fig_ax_figure_number_remains_unchanged():
+def test_share_fig_ax_reuses_existing_axes():
     fig, ax = plt.subplots()
-    fig2, ax2 = plotting.share_fig_ax(fig, ax)
-    assert fig.number == fig2.number
-    assert ax2 is ax
+    assert plotting.share_fig_ax(fig, ax) == (fig, ax)
+    assert plotting.share_fig_ax(fig) == (fig, ax)
+    plt.close(fig)
 
 
 def test_share_fig_ax_creates_requested_shared_axes():
@@ -21,9 +21,4 @@ def test_share_fig_ax_creates_requested_shared_axes():
     assert len(axes) == 3
     assert axes[1].get_shared_x_axes().joined(axes[0], axes[1])
     assert axes[2].get_shared_y_axes().joined(axes[0], axes[2])
-
-
-def test_share_fig_ax_produces_an_axis():
-    fig = plt.figure()
-    fig, ax = plotting.share_fig_ax(fig)
-    assert ax is not None
+    plt.close(fig)

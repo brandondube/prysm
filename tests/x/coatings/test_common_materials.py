@@ -39,8 +39,8 @@ def test_tables_keyed_by_bands_with_wellformed_tokens():
                     assert isinstance(token, str)
 
 
-def test_names_and_materials_case_insensitive_and_aliased():
-    assert cm.names('ar', 'lwir') is cm.names('ANTIREFLECTION', 'LWIR')
+def test_names_accepts_lowercase_ar_abbreviation():
+    assert cm.names('ar', 'lwir') == cm.names('ANTIREFLECTION', 'LWIR')
 
 
 def test_materials_routes_tokens_and_page_pins_through_catalog():

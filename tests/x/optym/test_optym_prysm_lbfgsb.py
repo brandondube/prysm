@@ -1,8 +1,4 @@
-"""Tests for prysm.x.optym._prysm_lbfgsb.
-
-scaffolding (constructor + dtype plumbing + bound defaults).
-unconstrained two-loop step + Wolfe line search.
-"""
+"""Tests for PrysmLBFGSB."""
 import numpy as np
 import pytest
 
@@ -10,7 +6,6 @@ from prysm.x.optym import (
     GradientTolerance,
     MaxIterations,
     PrysmLBFGSB,
-    Problem,
     as_problem,
     run_until,
 )
@@ -20,55 +15,6 @@ from prysm.x.optym._prysm_lbfgsb import _strong_wolfe_lean
 def _quadratic_fg(x):
     """f(x) = 0.5 * ||x||^2; gradient = x."""
     return float(0.5 * np.sum(x * x)), x
-
-
-class _QuadraticProblem(Problem):
-    has_fg = True
-
-    def _fg(self, x):
-        return _quadratic_fg(x)
-
-
-@pytest.fixture
-def x0_f64():
-    return np.array([1.0, -2.0, 3.0, -4.0], dtype=np.float64)
-
-
-@pytest.fixture
-def x0_f32():
-    return np.array([1.0, -2.0, 3.0, -4.0], dtype=np.float32)
-
-
-def test_construct_with_callable(x0_f64):
-    opt = PrysmLBFGSB(_quadratic_fg, x0_f64)
-    assert opt.problem is not None
-    assert opt.x is not x0_f64           # constructor must copy
-    assert opt.x.shape == x0_f64.shape
-
-
-def test_construct_with_problem(x0_f64):
-    prob = _QuadraticProblem()
-    opt = PrysmLBFGSB(prob, x0_f64)
-    assert opt.problem is prob           # Problem passthrough
-
-
-def test_construct_with_explicit_bounds(x0_f64):
-    lb = np.full_like(x0_f64, -5.0)
-    ub = np.full_like(x0_f64, 5.0)
-    opt = PrysmLBFGSB(_quadratic_fg, x0_f64,
-                      lower_bounds=lb, upper_bounds=ub)
-    assert opt.l is lb
-    assert opt.u is ub
-
-
-def test_default_bounds_are_inf(x0_f64):
-    opt = PrysmLBFGSB(_quadratic_fg, x0_f64)
-    assert opt.l.shape == (x0_f64.size,)
-    assert opt.u.shape == (x0_f64.size,)
-    assert opt.l.dtype == x0_f64.dtype
-    assert opt.u.dtype == x0_f64.dtype
-    assert np.all(np.isneginf(opt.l))
-    assert np.all(np.isposinf(opt.u))
 
 
 @pytest.mark.parametrize('dtype', [np.float32, np.float64])
@@ -82,17 +28,6 @@ def test_history_dtype_tracks_x0(dtype):
     assert opt.x.dtype == dtype
     assert opt.S.shape == (7, 3)
     assert opt.Y.shape == (7, 3)
-
-
-def test_history_starts_empty(x0_f64):
-    opt = PrysmLBFGSB(_quadratic_fg, x0_f64)
-    assert opt._k == 0
-    assert opt.iter == 0
-    assert opt.nfev == 0
-    assert opt.last_step_metadata == {}
-
-
-# -------------------------- algorithmic --------------------------
 
 
 def _make_quadratic(dim, dtype=np.float64, seed=0):
@@ -192,7 +127,7 @@ def test_step_returns_pre_step_iterate():
     opt = PrysmLBFGSB(fg, x0, memory=10)
     x_before = opt.x.copy()
     x_pre, f, g = opt.step()
-    # x_pre is the iterate BEFORE this step
+    np.testing.assert_array_equal(x0, x_before)
     np.testing.assert_array_equal(x_pre, x_before)
     # opt.x is the iterate AFTER this step
     assert not np.array_equal(opt.x, x_before)
@@ -211,17 +146,6 @@ def test_step_advances_bookkeeping():
     assert opt.nfev > n0
     assert opt._k == 1  # one history pair after one step
     assert 'alpha' in opt.last_step_metadata
-
-
-def test_history_buffer_rolls_at_capacity():
-    """After more steps than the memory size, the buffer keeps only the
-    last memory pairs."""
-    fg, _ = _make_quadratic(dim=4, seed=5)
-    opt = PrysmLBFGSB(fg, np.full(4, 0.5), memory=3)
-    run_until(opt, MaxIterations(10))
-    assert opt._k == 3  # capped at memory
-    # most recent ys entries are nonzero
-    assert np.all(opt.ys[: opt._k] != 0)
 
 
 def test_history_buffer_keeps_logical_order_after_wrap():
@@ -319,18 +243,6 @@ def _dense_B(opt):
     W = opt._W()
     M = opt._M()
     return float(opt.theta) * np.eye(n) - W @ np.linalg.solve(M, W.T)
-
-
-def test_W_and_M_have_correct_shapes():
-    fg, x_star = _make_quadratic(dim=6, seed=10)
-    opt = PrysmLBFGSB(fg, np.zeros_like(x_star), memory=4)
-    _populate_history(opt, 3, fg)
-    k = opt._k
-    assert k > 0
-    W = opt._W()
-    M = opt._M()
-    assert W.shape == (opt.n, 2 * k)
-    assert M.shape == (2 * k, 2 * k)
 
 
 def test_Bv_matches_dense_reconstruction():

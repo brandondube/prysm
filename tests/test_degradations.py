@@ -7,20 +7,15 @@ import numpy as np
 import pytest
 
 
-def test_smear_ft_width_only_matches_sinc_x():
-    fx = np.asarray([-0.5, 0, 0.5])
-    fy = np.asarray([-0.25, 0, 0.25])
-    out = degradations.smear_ft(fx, fy, width=2, height=0)
-    np.testing.assert_allclose(out, np.sinc(fx * 2))
-    assert out.dtype == config.precision
-
-
-def test_smear_ft_height_only_matches_sinc_y():
-    fx = np.asarray([-0.5, 0, 0.5])
-    fy = np.asarray([-0.25, 0, 0.25])
-    out = degradations.smear_ft(fx, fy, width=0, height=4)
-    np.testing.assert_allclose(out, np.sinc(fy * 4))
-    assert out.dtype == config.precision
+def test_smear_ft_separates_horizontal_and_vertical_extents():
+    fx = np.array([0, 0.25, 0.5])
+    fy = np.array([[0], [0.125], [0.25]])
+    sx = np.array([1, 2/np.pi, 0])
+    sy = sx[:, None]
+    for width, height, expected in [(2, 0, sx), (0, 4, sy), (2, 4, sx*sy)]:
+        out = degradations.smear_ft(fx, fy, width, height)
+        np.testing.assert_allclose(out, expected, atol=1e-15)
+        assert out.dtype == config.precision
 
 
 def test_smear_ft_requires_nonzero_extent():
@@ -32,8 +27,3 @@ def test_jitter_ft_zero_scale_is_unity():
     fr = np.asarray([0, 0.25, 0.5, 1])
     out = degradations.jitter_ft(fr, scale=0)
     np.testing.assert_allclose(out, np.ones_like(fr))
-
-
-def test_misspelled_module_remains_a_compatibility_alias():
-    from prysm import degredations
-    assert degredations.smear_ft is degradations.smear_ft

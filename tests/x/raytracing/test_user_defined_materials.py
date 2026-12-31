@@ -121,6 +121,7 @@ def test_cauchy_fit_recovers_synthetic_data_and_enforces_domain():
                                atol=1e-12)
     np.testing.assert_allclose(mat(wvl), n, atol=1e-12)
     assert mat.fit_report.model == 'cauchy'
+    assert mat.page_info['model'] == 'cauchy'
     assert mat.fit_report.parameter_count == 3
     assert mat.fit_report.degrees_of_freedom == 2
     with pytest.raises(ValueError, match='outside material range'):

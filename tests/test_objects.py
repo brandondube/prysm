@@ -67,7 +67,7 @@ def test_pinhole_masks_by_radius(rt):
     assert not mask[0, 0]
 
 
-def test_pinhole_ft_has_unit_dc(rt):
+def test_pinhole_ft_has_jinc_limit_at_dc(rt):
     r, _ = rt
 
     ft = objects.pinhole_ft(1, r)

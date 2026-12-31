@@ -549,20 +549,13 @@ def test_chromatic_focal_shift_best_focus_constant_index_is_constant():
     np.testing.assert_allclose(shifts, 0.0, atol=1e-12)
 
 
-def test_lateral_color_shape():
-    presc = _spherical_singlet()
-    fields = [Field(0., h, unit='deg') for h in (0., 1.)]
-    landing = lateral_color(presc, fields, [0.45, 0.55], epd=4.0)
-    assert landing.shape == (2, 2, 2)
-
-
 def test_lateral_color_constant_index_constant_landing():
     """Achromatic glass → chief landing identical across wavelengths."""
     presc = _spherical_singlet()
-    fields = [Field(0., 1., unit='deg')]
+    fields = [Field(0., h, unit='deg') for h in (0., 1.)]
     landing = lateral_color(presc, fields, [0.45, 0.55, 0.65], epd=4.0)
-    np.testing.assert_allclose(landing[0, 0], landing[0, 1], atol=1e-12)
-    np.testing.assert_allclose(landing[0, 1], landing[0, 2], atol=1e-12)
+    assert landing.shape == (2, 3, 2)
+    np.testing.assert_allclose(np.diff(landing, axis=1), 0, atol=1e-12)
 
 
 # ---------- chief-ray reference (obscured bundles) --------------------------

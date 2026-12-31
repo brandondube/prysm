@@ -22,14 +22,16 @@ def test_agf_catalog_parses_materials_and_metadata():
     assert material.name == 'N-BK7'
     assert material.catalog == 'SCHOTT'
     assert material.page_info['page'] == 'N-BK7'
+    assert material.page_info['filepath'] == str(DATA / 'tiny_schott.agf')
+    assert material.page_info['formula'] == 2
     assert material.k(0.55) == pytest.approx(0)
 
 
 def test_agf_sellmeier_scalar_vector_and_range():
     material = AGFCatalog.from_file(DATA / 'tiny_schott.agf').material_for_name('N-BK7')
-    assert material.n(0.5875618) == pytest.approx(1.5168000345)
+    assert material.n(0.5875618) == pytest.approx(1.5168000345005885, rel=1e-12)
     n = material.n(np.array([0.4861327, 0.6562725]))
-    np.testing.assert_allclose(n, [1.52237629, 1.51432235], rtol=1e-6)
+    np.testing.assert_allclose(n, [1.5223762897312285, 1.5143223472613747], rtol=1e-12)
     with pytest.raises(ValueError, match='outside valid range'):
         material.n(0.25)
 

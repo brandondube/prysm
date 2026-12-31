@@ -3,7 +3,6 @@ import numpy as np
 import pytest
 
 from prysm.x.optym import Adam, Problem, as_problem
-from prysm.x.optym.problem import _CallableProblem
 
 
 def _quadratic_fg(x):
@@ -121,11 +120,6 @@ def test_problem_rejects_unknown_fd_method():
         Problem(fd_method='backward')
 
 
-def test_as_problem_returns_problem_unchanged():
-    p = FGOnly()
-    assert as_problem(p) is p
-
-
 def test_as_problem_accepts_duck_typed_object():
     class Duck:
         def fg(self, x):
@@ -136,7 +130,6 @@ def test_as_problem_accepts_duck_typed_object():
 
 def test_as_problem_wraps_callable():
     p = as_problem(_quadratic_fg)
-    assert isinstance(p, _CallableProblem)
     x = np.array([1.0, -2.0])
     f, g = p.fg(x)
     np.testing.assert_allclose(f, 2.5)

@@ -83,10 +83,11 @@ def test_ray_fans_chief_reference_is_zero():
     assert np.nanmax(np.abs(grid.y[:, :, ci])) == 0.0
 
 
-def test_ray_fans_centroid_reference_runs():
+def test_centroid_referenced_fans_have_zero_mean():
     sys = _singlet_system()
     grid = ray_aberration_fans(sys, nrays=15, reference='centroid')
-    assert np.isfinite(grid.x).any()
+    np.testing.assert_allclose(grid.x.mean(axis=-1), 0, atol=1e-14)
+    np.testing.assert_allclose(grid.y.mean(axis=-1), 0, atol=1e-14)
 
 
 def test_ray_fans_bare_prescription_needs_epd():
@@ -132,10 +133,11 @@ def test_spot_diagrams_shape_and_validity():
 def test_spot_reference_recovers_absolute_landing():
     """x + reference gives back the absolute image coordinate."""
     sys = _singlet_system()
-    grid = spot_diagrams(sys, sampling=Sampling.hex(nrings=3),
-                         reference='centroid')
-    absolute = grid.x[..., :] + grid.reference_xy[..., 0:1]
-    assert np.isfinite(absolute).all()
+    sampling = Sampling.hex(nrings=3)
+    grid = spot_diagrams(sys, sampling=sampling, reference='centroid')
+    raw = spot_diagrams(sys, sampling=sampling, reference=None)
+    np.testing.assert_allclose(grid.x + grid.reference_xy[..., :1], raw.x, atol=1e-14)
+    np.testing.assert_allclose(grid.y + grid.reference_xy[..., 1:], raw.y, atol=1e-14)
 
 
 def test_spot_rms_matches_manual():

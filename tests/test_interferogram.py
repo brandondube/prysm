@@ -50,7 +50,8 @@ def test_descale_latcal_ok(sample_i_mutate):
 
 
 def test_make_window_passes_array():
-    win = signal = np.ones((2, 2))
+    signal = np.ones((2, 2))
+    win = np.eye(2)
     win2 = make_window(signal, 1, win)
     assert (win == win2).all()
 
@@ -104,16 +105,6 @@ def test_save_ascii_writes_nonempty_file(sample_i, tmpdir):
     sample_i.save_zygo_ascii(path)
 
     assert path.size() > 0
-
-
-def test_fit_psd_returns_positive_model_parameters(sample_i_mutate):
-    with np.testing.suppress_warnings() as sup:
-        sup.filter(RuntimeWarning)
-        a, b, c = fit_psd(*sample_i_mutate.psd().slices().azavg)
-
-    assert a > 0
-    assert b > 0
-    assert c > 0
 
 
 def test_fit_psd_recovers_abc_parameters():
@@ -192,7 +183,7 @@ def test_filter_reduces_or_preserves_shape(sample_i_mutate, fc, typ):
     assert np.isfinite(sample_i_mutate.data).all()
 
 
-def test_interferogram_plot_labels_axes(sample_i_mutate):
+def test_interferogram_plot_displays_one_image(sample_i_mutate):
     fig, ax = sample_i_mutate.interferogram()
 
     assert len(ax.images) == 1

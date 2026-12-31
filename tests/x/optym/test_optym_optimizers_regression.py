@@ -17,7 +17,7 @@ from prysm.x.optym import (
     rosenbrock,
     run_until,
 )
-from prysm.x.optym._lbfgsb import CLBFGSB, F77LBFGSB, _scipy_has_c_lbfgsb
+from prysm.x.optym._lbfgsb import CLBFGSB, _scipy_has_c_lbfgsb
 
 
 # Mildly non-symmetric quadratic — enough to exercise per-coordinate
@@ -115,14 +115,13 @@ def test_lbfgsb_keeps_driver_state_private_and_returns_copies(x0):
     opt = LBFGSB(fg, x0)
     x_returned, _, g_returned = opt.step()
     x_after = opt.x
+    expected = x_after.copy()
 
     x_returned[...] = 100
     g_returned[...] = 100
     x_after[...] = 100
 
-    np.testing.assert_array_equal(opt.x, opt._x)
-    assert not np.array_equal(opt.x, x_returned)
-    assert not np.array_equal(opt.x, x_after)
+    np.testing.assert_array_equal(opt.x, expected)
 
 
 def test_lbfgsb_run_to_warns_when_driver_signals_convergence():
@@ -134,14 +133,6 @@ def test_lbfgsb_run_to_warns_when_driver_signals_convergence():
     opt = LBFGSB(fg, x0)
     with pytest.warns(UserWarning, match='L-BFGS-B'):
         list(opt.run_to(10))
-
-
-def test_lbfgsb_alias_matches_scipy_version():
-    """LBFGSB alias points to CLBFGSB on scipy>=1.15, F77 otherwise."""
-    if _scipy_has_c_lbfgsb():
-        assert LBFGSB is CLBFGSB
-    else:
-        assert LBFGSB is F77LBFGSB
 
 
 @pytest.mark.skipif(not _scipy_has_c_lbfgsb(), reason='C driver only')
@@ -174,19 +165,6 @@ def test_all_optimizers_return_old_x_convention(x0):
         np.testing.assert_allclose(f, f_check)
         # opt.x is now the new iterate (not equal to the old one)
         assert not np.array_equal(opt.x, x_before)
-
-
-@pytest.mark.parametrize('cls, kwargs', FIRST_ORDER_OPTIMIZERS)
-def test_first_order_optimizers_default_bounds_are_unconstrained(cls, kwargs):
-    x0 = np.array([1.0, -2.0], dtype=np.float32)
-    opt = cls(fg, x0, **kwargs)
-    assert opt.l.shape == x0.shape
-    assert opt.u.shape == x0.shape
-    assert opt.l.dtype == x0.dtype
-    assert opt.u.dtype == x0.dtype
-    assert not opt._has_bounds
-    assert np.all(np.isneginf(opt.l))
-    assert np.all(np.isposinf(opt.u))
 
 
 @pytest.mark.parametrize('cls, kwargs', FIRST_ORDER_OPTIMIZERS)

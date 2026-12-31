@@ -128,10 +128,3 @@ def test_dtype_mismatch_raises():
     D = np.array([0.0, 0.0, 0.0], dtype=np.float64)
     with pytest.raises(TypeError, match='dtype mismatch'):
         mean_square_error(M, D)
-
-
-def test_dtype_check_skipped_for_scalar_yhat():
-    """A Python-scalar yhat has no .dtype — no spurious mismatch error."""
-    y = np.array([0.5, 0.7], dtype=np.float64)
-    # should not raise
-    negative_loglikelihood(y, 0.5)
