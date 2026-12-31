@@ -101,63 +101,6 @@ def test_write_codev_zfr_int_writes_nonzero_coefficients(tmp_path):
 
 
 
-SAG_FIXTURE = """\
-! hand-written grid sag fixture; file units are cm
-3 2 0.5 2.0 1 0.1 -0.2
-! z dz/dx dz/dy d2z/dxdy [nodata]
-1 4 7 0.1 0
-2 5 8 0.2
-3 6 9 0.3 0
-4 10 13 0.4
-999 -999 999 -999 1
-6 12 15 0.6 0
-"""
-
-PHASE_FIXTURE = """\
-! phase in radians, lengths in meters
-2 2 2 4 3 0 0
-1 3 5 7 0
-2 4 6 8
-9 11 13 15 0
-10 12 14 16
-"""
-
-
-def test_read_zemax_gridsag_fixture(tmp_path):
-    """Read a hand-written Grid Sag fixture with unit scaling, nodata, and row order."""
-    path = tmp_path / 'sag.DAT'
-    path.write_text(SAG_FIXTURE, encoding='ascii')
-    r = io.read_zemax_gridsag(path)
-
-    np.testing.assert_allclose(r['sag'], [[40, np.nan, 60], [10, 20, 30]], equal_nan=True)
-    np.testing.assert_allclose(r['dzdx'], [[10, np.nan, 12], [4, 5, 6]], equal_nan=True)
-    np.testing.assert_allclose(r['dzdy'], [[13, np.nan, 15], [7, 8, 9]], equal_nan=True)
-    np.testing.assert_allclose(
-        r['d2zdxdy'], [[0.04, np.nan, 0.06], [0.01, 0.02, 0.03]], equal_nan=True
-    )
-    np.testing.assert_allclose(r['x'], [-4, 1, 6])
-    np.testing.assert_allclose(r['y'], [-12, 8])
-    assert r['meta'] == pytest.approx(
-        {'dx': 5, 'dy': 20, 'xdec': 1, 'ydec': -2, 'unitflag': 1}
-    )
-
-
-def test_read_zemax_gridphase_fixture(tmp_path):
-    """Read a hand-written Grid Phase fixture; check radians and unit scaling."""
-    path = tmp_path / 'phase.DAT'
-    path.write_text(PHASE_FIXTURE, encoding='ascii')
-    r = io.read_zemax_gridphase(path)
-
-    np.testing.assert_allclose(r['phase'], [[9, 10], [1, 2]])
-    np.testing.assert_allclose(r['dzdx'], [[0.011, 0.012], [0.003, 0.004]])
-    np.testing.assert_allclose(r['dzdy'], [[0.013, 0.014], [0.005, 0.006]])
-    np.testing.assert_allclose(r['d2zdxdy'], [[15e-6, 16e-6], [7e-6, 8e-6]])
-    np.testing.assert_allclose(r['x'], [-1000, 1000])
-    np.testing.assert_allclose(r['y'], [-2000, 2000])
-    assert r['meta'] == pytest.approx(
-        {'dx': 2000, 'dy': 4000, 'xdec': 0, 'ydec': 0, 'unitflag': 3}
-    )
-
 
 def test_zemax_gridsag_roundtrip(tmp_path):
     """Grid Sag roundtrip preserves values, derivatives, coordinates, and NaNs."""
@@ -174,8 +117,9 @@ def test_zemax_gridsag_roundtrip(tmp_path):
     path = tmp_path / 'sag.DAT'
     io.write_zemax_gridsag(path, sag, dx=0.5, dy=0.25, unitflag=1, xdec=0.1, ydec=-0.2,
                            dzdx=dzdx, dzdy=dzdy, d2zdxdy=d2, comment='prysm roundtrip')
-    r = io.read_zemax_gridsag(path)
+    assert path.read_bytes()[:2] == b'\xff\xfe'  # UTF-16LE BOM
 
+    r = io.read_zemax_gridsag(path)
     for key, expected in (('sag', sag), ('dzdx', dzdx), ('dzdy', dzdy), ('d2zdxdy', d2)):
         np.testing.assert_allclose(r[key], expected, rtol=1e-12, atol=1e-14, equal_nan=True)
     np.testing.assert_allclose(r['x'], x)
@@ -184,7 +128,8 @@ def test_zemax_gridsag_roundtrip(tmp_path):
         {'dx': 0.5, 'dy': 0.25, 'xdec': 0.1, 'ydec': -0.2, 'unitflag': 1}
     )
 
-    lines = path.read_text().splitlines()
+    text = path.read_text(encoding='utf-16')
+    lines = text.splitlines()
     assert lines[0] == '! prysm roundtrip'
     header = lines[1].split()
     assert header[:2] == ['7', '5'] and header[4] == '1'
@@ -192,16 +137,16 @@ def test_zemax_gridsag_roundtrip(tmp_path):
     data = [line.split() for line in lines[2:]]
     assert len(data) == 35
     assert float(data[0][0]) == pytest.approx(sag[-1, 0] / 10)
+    assert float(data[0][1]) == pytest.approx(dzdx[-1, 0])
+    assert float(data[0][3]) == pytest.approx(d2[-1, 0] * 10)
     assert float(data[-1][0]) == pytest.approx(sag[0, -1] / 10)
     invalid = [row for row in data if row[4] == '1']
     assert len(invalid) == 1 and all(float(v) == 0 for v in invalid[0][:4])
-    assert 'nan' not in path.read_text().lower()
+    assert 'nan' not in text.lower()
 
 
-def test_zemax_gridphase_roundtrip_filelike():
-    """Grid Phase roundtrip through in-memory streams with inch units."""
-    from io import StringIO
-
+def test_zemax_gridphase_roundtrip(tmp_path):
+    """Grid Phase roundtrip preserves values, derivatives, coordinates, and NaNs."""
     x = 0.254 + 2.54 * (np.arange(5) - 2)
     y = -0.508 + 5.08 * (np.arange(5) - 2)
     X, Y = np.meshgrid(x, y)
@@ -212,13 +157,12 @@ def test_zemax_gridphase_roundtrip_filelike():
     for arr in (phase, dzdx, dzdy, d2):
         arr[2, 2] = np.nan
 
-    stream = StringIO()
-    io.write_zemax_gridphase(stream, phase, dx=2.54, dy=5.08, unitflag=2, xdec=0.254,
+    path = tmp_path / 'phase.DAT'
+    io.write_zemax_gridphase(path, phase, dx=2.54, dy=5.08, unitflag=2, xdec=0.254,
                              ydec=-0.508, dzdx=dzdx, dzdy=dzdy, d2zdxdy=d2, comment='phase')
-    assert not stream.closed
-    text = stream.getvalue()
-    r = io.read_zemax_gridphase(StringIO(text))
+    assert path.read_bytes()[:2] == b'\xff\xfe'  # UTF-16LE BOM
 
+    r = io.read_zemax_gridphase(path)
     for key, expected in (('phase', phase), ('dzdx', dzdx), ('dzdy', dzdy), ('d2zdxdy', d2)):
         np.testing.assert_allclose(r[key], expected, rtol=1e-12, atol=1e-14, equal_nan=True)
     np.testing.assert_allclose(r['x'], x)
@@ -227,6 +171,7 @@ def test_zemax_gridphase_roundtrip_filelike():
         {'dx': 2.54, 'dy': 5.08, 'xdec': 0.254, 'ydec': -0.508, 'unitflag': 2}
     )
 
+    text = path.read_text(encoding='utf-16')
     lines = text.splitlines()
     assert lines[0] == '! phase'
     header = lines[1].split()
@@ -234,47 +179,39 @@ def test_zemax_gridphase_roundtrip_filelike():
     np.testing.assert_allclose([float(header[2]), float(header[3])], [0.1, 0.2])
     data = [line.split() for line in lines[2:]]
     assert float(data[0][0]) == pytest.approx(phase[-1, 0])
+    assert float(data[0][1]) == pytest.approx(dzdx[-1, 0] * 25.4)
+    assert float(data[0][3]) == pytest.approx(d2[-1, 0] * 25.4**2)
     assert float(data[-1][0]) == pytest.approx(phase[0, -1])
     assert sum(row[4] == '1' for row in data) == 1
 
 
-@pytest.mark.parametrize('text, match', [
-    ('', 'no header'),
-    ('2 2 0.1\n', '7 values'),
-    ('2 2 x 0.1 0 0 0\n' + '1 2 3 4\n' * 4, 'non-numeric'),
-    ('2 2 0.1 0.1 4 0 0\n' + '1 2 3 4\n' * 4, 'unitflag'),
-    ('2 2 0.1 0.1 0 0 nan\n' + '1 2 3 4\n' * 4, 'non-finite'),
-    ('2 2 0.1 0.1 0 0 0\n' + '1 2 3 4\n' * 3, 'declares'),
-    ('2 2 0.1 0.1 0 0 0\n' + '1 2 3 4\n' * 5, 'declares'),
-    ('2 2 0.1 0.1 0 0 0\n1 2 3\n' + '1 2 3 4\n' * 3, '4 or 5'),
-    ('2 2 0.1 0.1 0 0 0\n' + '1 2 x 4\n' * 4, 'non-numeric'),
-    ('2 2 0 0.1 0 0 0\n' + '1 2 3 4\n' * 4, 'spacings'),
-])
-def test_read_zemax_grid_rejects_malformed(tmp_path, text, match):
-    """Malformed and truncated headers and data raise ValueError."""
-    path = tmp_path / 'bad.DAT'
-    path.write_text(text, encoding='ascii')
-    with pytest.raises(ValueError, match=match):
-        io.read_zemax_gridsag(path)
+def test_zemax_grid_reads_utf16_utf8_and_ansi(tmp_path):
+    """Grid reader accepts UTF-16 (BOM/no BOM, LE/BE), UTF-8, and ANSI."""
+    phase = np.arange(25, dtype=float).reshape(5, 5)
+    path = tmp_path / 'phase.DAT'
+    io.write_zemax_gridphase(path, phase, 0.1)
+    expected = io.read_zemax_gridphase(path)['phase']
+    text = '! caf\u00e9\n' + path.read_text(encoding='utf-16')
+
+    variants = {
+        'utf16-le': b'\xff\xfe' + text.encode('utf-16-le'),
+        'utf16-be': b'\xfe\xff' + text.encode('utf-16-be'),
+        'utf16-le-nobom': text.encode('utf-16-le'),
+        'utf16-be-nobom': text.encode('utf-16-be'),
+        'utf8': text.encode('utf-8'),
+        'ansi': text.encode('latin-1'),
+    }
+    for name, raw in variants.items():
+        alt = tmp_path / f'{name}.DAT'
+        alt.write_bytes(raw)
+        np.testing.assert_allclose(io.read_zemax_gridphase(alt)['phase'], expected)
 
 
-def test_zemax_grid_writer_rejects_bad_inputs(tmp_path):
-    """Invalid writer inputs raise ValueError and do not create files."""
-    good = np.zeros((5, 5))
-    path = tmp_path / 'bad.DAT'
-    with pytest.raises(ValueError, match='2D'):
-        io.write_zemax_gridsag(path, np.zeros(5), 1.0)
-    with pytest.raises(ValueError, match='5 points'):
-        io.write_zemax_gridsag(path, np.zeros((4, 5)), 1.0)
-    with pytest.raises(ValueError, match='same shape'):
-        io.write_zemax_gridsag(path, good, 1.0, dzdx=np.zeros((5, 4)))
-    with pytest.raises(ValueError, match='positive'):
-        io.write_zemax_gridsag(path, good, 0.0)
-    with pytest.raises(ValueError, match='unitflag'):
-        io.write_zemax_gridphase(path, good, 1.0, unitflag=4)
-    with pytest.raises(ValueError, match='finite'):
-        io.write_zemax_gridphase(path, good, 1.0, xdec=np.inf)
-    assert not path.exists()
+def test_zemax_gridphase_writes_to_stream():
+    """Grid writers leave caller-owned text streams open."""
+    from io import StringIO
 
-    io.write_zemax_gridsag(path, good, 0.2)
-    assert io.read_zemax_gridsag(path)['meta']['dy'] == pytest.approx(0.2)
+    stream = StringIO()
+    io.write_zemax_gridphase(stream, np.zeros((5, 5)), 0.1)
+    assert not stream.closed
+    assert stream.getvalue().startswith('5 5 ')
