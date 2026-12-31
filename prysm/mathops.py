@@ -4,7 +4,7 @@ import warnings
 
 import numpy as np
 import scipy.linalg as _scipy_linalg
-from scipy import ndimage, interpolate, fft, optimize, signal
+from scipy import ndimage, interpolate, fft, optimize, signal, sparse
 from scipy.special import j1 as _besselj1
 
 
@@ -29,6 +29,7 @@ _fft = fft
 _interpolate = interpolate
 _optimize = optimize
 _signal = signal
+_sparse = sparse
 _linalg = _scipy_linalg
 np = BackendShim(np)
 ndimage = BackendShim(ndimage)
@@ -36,6 +37,7 @@ fft = BackendShim(fft)
 interpolate = BackendShim(interpolate)
 optimize = BackendShim(optimize)
 signal = BackendShim(signal)
+sparse = BackendShim(sparse)
 # linalg exposes scipy.linalg by default — adds LU factor/solve and other
 # decompositions that aren't on numpy.linalg.  Remapped to cupyx.scipy.linalg
 # by set_backend_to_cupy.  torch.linalg has the routines but with a different
@@ -52,12 +54,14 @@ def set_backend_to_cupy():
         fft as cpfft,
         ndimage as cpndimage,
         interpolate as cpinterpolate,
+        sparse as cpsparse,
     )
 
     np._srcmodule = cp
     fft._srcmodule = cpfft
     ndimage._srcmodule = cpndimage
     interpolate._srcmodule = cpinterpolate
+    sparse._srcmodule = cpsparse
     # cupyx.scipy.signal exists but cupyx.scipy.optimize generally does not;
     # opportunistically remap signal if present, leave optimize on scipy.
     try:
@@ -81,6 +85,7 @@ def set_backend_to_defaults():
     interpolate._srcmodule = _interpolate
     optimize._srcmodule = _optimize
     signal._srcmodule = _signal
+    sparse._srcmodule = _sparse
     linalg._srcmodule = _linalg
     return
 

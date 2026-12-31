@@ -41,20 +41,23 @@ def test_is_power_of_2_non_powers_of_2(num):
     ('interpolate', 'interp1d'),
     ('optimize', 'brentq'),
     ('signal', 'windows'),
+    ('sparse', 'csr_matrix'),
 ])
 def test_backend_shim_default_routes_to_scipy_numpy(shim_name, probe_attr):
     shim = getattr(mathops, shim_name)
     assert hasattr(shim, probe_attr)
 
 
-def test_set_backend_to_defaults_restores_optimize_and_signal():
+def test_set_backend_to_defaults_restores_optimize_signal_and_sparse():
     # poke the shims, then verify defaults reseat them.
     sentinel = object()
     mathops.optimize._srcmodule = sentinel
     mathops.signal._srcmodule = sentinel
+    mathops.sparse._srcmodule = sentinel
     mathops.set_backend_to_defaults()
     assert mathops.optimize._srcmodule is mathops._optimize
     assert mathops.signal._srcmodule is mathops._signal
+    assert mathops.sparse._srcmodule is mathops._sparse
     assert hasattr(mathops.optimize, 'brentq')
     assert hasattr(mathops.signal, 'windows')
 
