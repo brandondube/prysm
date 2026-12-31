@@ -4,14 +4,15 @@ import inspect
 import numbers
 from collections import namedtuple
 
-# truenp: host-side hex (q, r, s) coordinate construction and the
-#         small `centers` table; sqrt(3) cells are scalars feeding a GPU
-#         array, not GPU work themselves.
+# truenp: hex centers are computed on the host.
 import numpy as truenp
 
 from .conf import config
 from .mathops import np
-from .geometry import regular_polygon_sdf, circle_sdf, annulus_sdf, spider, antialias
+from .geometry import (
+    regular_polygon_sdf, circle_sdf, annulus_sdf, spider_sdf,
+    union, intersect, subtract, antialias,
+)
 from .coordinates import cart_to_polar, polar_to_cart
 from .polynomials import sum_of_2d_modes
 
@@ -130,10 +131,35 @@ def _local_window(cy, cx, center, dx, samples_per_seg, x, y):
     return slice(offset_y, upper_y), slice(offset_x, upper_x)
 
 
+def _render_aperture(x, y, aperture_sdf, windows, segment_sdfs, obscuration, sdf):
+    """Render the pupil and OPD masks with the same obscuration."""
+    dx = x[0, 1] - x[0, 0]
+    obscuration_sdf = transmission = None
+    if obscuration is not None:
+        blocked = np.asarray(obscuration(x, y, sdf=sdf), dtype=config.precision)
+        if sdf:
+            obscuration_sdf = blocked
+        else:
+            transmission = 1 - blocked
+
+    def render(d, win):
+        if obscuration_sdf is not None:
+            d = subtract(d, obscuration_sdf[win])
+        mask = antialias(d, dx)
+        if transmission is not None:
+            mask *= transmission[win]
+        return mask
+
+    amp = render(aperture_sdf, ...)
+    masks = [render(d, win) for d, win in zip(segment_sdfs, windows)]
+    return amp, masks
+
+
 class CompositeHexagonalAperture:
     """An aperture composed of several hexagonal segments."""
 
-    def __init__(self, x, y, rings, segment_diameter, segment_separation, segment_angle=90, exclude=()):  # NOQA - length
+    def __init__(self, x, y, rings, segment_diameter, segment_separation,
+                 segment_angle=90, exclude=(), *, obscuration=None, sdf=True):
         """Create a new CompositeHexagonalAperture.
 
         Parameters
@@ -155,6 +181,13 @@ class CompositeHexagonalAperture:
             defaults to all segments included.
             The 0th segment is the center of the array.
             Other segments begin from the "up" orientation and count clockwise.
+        obscuration : callable, optional
+            obscuration(x, y, sdf=True) returns signed distance, negative
+            inside the obscuration. With sdf=False, return a boolean or
+            floating-point raster, 1 where blocked and 0 where clear.
+        sdf : bool, optional
+            subtract the obscuration before antialiasing. If False,
+            multiply the antialiased aperture by 1 minus the raster.
 
         """
         (
@@ -162,11 +195,13 @@ class CompositeHexagonalAperture:
             self.all_centers,
             self.windows,
             self.local_coords,
-            self.local_masks,
+            local_sdfs,
             self.segment_ids,
-            self.amp
-         ) = _composite_hexagonal_aperture(rings, segment_diameter, segment_separation,  # NOQA
-                                           x, y, segment_angle, exclude)
+            aperture_sdf,
+        ) = _composite_hexagonal_aperture(rings, segment_diameter, segment_separation,
+                                          x, y, segment_angle, exclude)
+        self.amp, self.local_masks = _render_aperture(
+            x, y, aperture_sdf, self.windows, local_sdfs, obscuration, sdf)
 
         self.x = x
         self.y = y
@@ -286,93 +321,54 @@ class CompositeHexagonalAperture:
 
 
 def _composite_hexagonal_aperture(rings, segment_diameter, segment_separation, x, y, segment_angle=90, exclude=(0,)):    # NOQA - length
+    """Return hexagon geometry and signed distances, +inf outside the windows."""
     if segment_angle not in {0, 90}:
         raise ValueError('can only synthesize composite apertures with hexagons along a cartesian axis')
 
     segment_vtov = segment_diameter * FLAT_TO_FLAT_TO_VERTEX_TO_VERTEX
-    # segment_separation = segment_separation * FLAT_TO_FLAT_TO_VERTEX_TO_VERTEX
-
-    # below, segments are two radii apart.  Convert flat-to-flat gap to V-to-V,
-    # then divide by two for "2r" separation
-    segment_separation = (segment_separation * FLAT_TO_FLAT_TO_VERTEX_TO_VERTEX)/2
     rseg = segment_vtov / 2
-
-    # center segment
+    pitch = (segment_diameter + segment_separation) * FLAT_TO_FLAT_TO_VERTEX_TO_VERTEX / 2
     dx = x[0, 1] - x[0, 0]
-    samples_per_seg = rseg / dx
-    # add 1, must avoid error in the case that non-center segments
-    # fall on a different subpixel and have different rounding
-    # use rseg since it is what we are directly interested in
-    samples_per_seg = int(samples_per_seg+1)
+    # Include the antialias ramp and allow for rounding the window origin.
+    samples_per_seg = math.ceil(rseg / dx) + 2
+    cx = x.shape[1] // 2
+    cy = y.shape[0] // 2
 
-    # compute the center segment over the entire x, y array
-    # so that mask covers the entirety of the x/y extent
-    # this may look out of place/unused, but the window is used when creating
-    # the 'windows' list
-    cx = int(np.ceil(x.shape[1]/2))
-    cy = int(np.ceil(y.shape[0]/2))
-    center_segment_window = _local_window(cy, cx, (0, 0), dx, samples_per_seg, x, y)
-
-    mask = np.zeros(x.shape, dtype=config.precision)
-
-    segment_id = 0
-    xx = x[center_segment_window]
-    yy = y[center_segment_window]
-    center_sdf = regular_polygon_sdf(6, rseg, xx, yy, center=(0, 0), rotation=segment_angle)
-    center_mask = antialias(center_sdf, dx)
-    if 0 not in exclude:
-        mask[center_segment_window] = np.maximum(mask[center_segment_window], center_mask)
-        local_masks = [center_mask]
-        segment_ids = [0]
-        all_centers = [(0., 0.)]
-        windows = [center_segment_window]
-        local_coords = [(xx, yy)]
-    else:
-        local_masks = []
-        local_coords = []
-        segment_ids = []
-        all_centers = []
-        windows = []
+    aperture_sdf = np.full(x.shape, np.inf, dtype=config.precision)
+    local_sdfs = []
+    local_coords = []
+    segment_ids = []
+    all_centers = []
+    windows = []
+    hexes = [Hex(0, 0, 0)]
     for i in range(1, rings+1):
-        hexes = hex_ring(i)
-        centers = [hex_to_xy(h, rseg+segment_separation, rot=segment_angle) for h in hexes]
-        ids = np.arange(segment_id+1, segment_id+1+len(centers), dtype=int)
-        id_mask = ~np.isin(ids, exclude, assume_unique=True)
-        valid_ids = ids[id_mask]
-        centers = truenp.array(centers)
-        centers = centers[id_mask]
-        all_centers += centers.tolist()
-        for segment_id, center in zip(valid_ids, centers):
-            # short circuit: if we do not wish to include a segment,
-            # do no further work on it
-            if segment_id in exclude:
-                continue
+        hexes.extend(hex_ring(i))
 
-            segment_ids.append(segment_id)
+    exclude = set(exclude)
+    for segment_id, h in enumerate(hexes):
+        if segment_id in exclude:
+            continue
 
-            local_window = _local_window(cy, cx, center, dx, samples_per_seg, x, y)
-            windows.append(local_window)
+        center = hex_to_xy(h, pitch, rot=segment_angle)
+        win = _local_window(cy, cx, center, dx, samples_per_seg, x, y)
+        xx, yy = x[win], y[win]
+        d = regular_polygon_sdf(6, rseg, xx, yy, center=center, rotation=segment_angle)
+        d = np.asarray(d, dtype=config.precision)
+        aperture_sdf[win] = union(aperture_sdf[win], d)
+        local_sdfs.append(d)
+        local_coords.append((xx-center[0], yy-center[1]))
+        segment_ids.append(segment_id)
+        all_centers.append(center)
+        windows.append(win)
 
-            xx = x[local_window]
-            yy = y[local_window]
-
-            local_coords.append((xx-center[0], yy-center[1]))
-
-            local_sdf = regular_polygon_sdf(6, rseg, xx, yy, center=center, rotation=segment_angle)
-            local_mask = antialias(local_sdf, dx)
-            local_masks.append(local_mask)
-            mask[local_window] = np.maximum(mask[local_window], local_mask)
-
-        segment_id = ids[-1]
-
-    return segment_vtov, all_centers, windows, local_coords, local_masks, segment_ids, mask
+    return segment_vtov, all_centers, windows, local_coords, local_sdfs, segment_ids, aperture_sdf
 
 
 class CompositeKeystoneAperture:
     """Composite apertures with keystone shaped segments."""
     def __init__(self, x, y, center_circle_diameter,
                  rings, ring_radius, segments_per_ring, radial_gap, azimuthal_gap=None,    # NOQA - length
-                 rotation_per_ring=None):
+                 rotation_per_ring=None, *, obscuration=None, sdf=True):
         """Create a new CompositeKeystoneAperture.
 
         Parameters
@@ -391,26 +387,27 @@ class CompositeKeystoneAperture:
         segments_per_ring : int or Iterable
             number of segments in a given ring.  Can be an iterable for variable
             segment count in each ring
-        radial_gap : float
+        radial_gap : float or Iterable
             gap between each ring radially in the aperture
-        azimuthal_gap : float
+        azimuthal_gap : float or Iterable, optional
             gap between segments in each ring, if None same as radial_gap
         rotation_per_ring : float or Iterable, optional
             rotation of each ring.  None staggers rings to avoid aligned gaps.
+        obscuration : callable, optional
+            obscuration(x, y, sdf=True) returns signed distance, negative
+            inside the obscuration. With sdf=False, return a boolean or
+            floating-point raster, 1 where blocked and 0 where clear.
+        sdf : bool, optional
+            subtract the obscuration before antialiasing. If False,
+            multiply the antialiased aperture by 1 minus the raster.
 
         """
         if azimuthal_gap is None:
             azimuthal_gap = radial_gap
 
-        # def _composite_keystone_aperture(x, y, center_circle_diameter,
-        #                          rings, ring_radius, segments_per_ring,
-        #                          rotation_per_ring, radial_gap, azimuthal_gap):
-
-        pak = _composite_keystone_aperture(x=x, y=y,
-            center_circle_diameter=center_circle_diameter,  # NOQA
-            rings=rings, ring_radius=ring_radius, segments_per_ring=segments_per_ring,  # NOQA
-            radial_gap=radial_gap, azimuthal_gap=azimuthal_gap,  # NOQA
-            rotation_per_ring=rotation_per_ring)  # NOQA
+        pak = _composite_keystone_aperture(
+            x, y, center_circle_diameter, rings, ring_radius, segments_per_ring,
+            rotation_per_ring, radial_gap, azimuthal_gap)
 
         cs = pak['center_segment']
         ks = pak['keystones']
@@ -418,7 +415,6 @@ class CompositeKeystoneAperture:
         self.center_yy = cs['y']
         self.center_rr = cs['r']
         self.center_tt = cs['t']
-        self.center_mask = cs['mask']
         self.center_window = cs['window']
 
         self.segment_centers = ks['centers']
@@ -426,14 +422,16 @@ class CompositeKeystoneAperture:
         self.segment_ids_ods = ks['ids_ods']
         self.segment_windows = ks['windows']
         self.segment_grids = ks['local_xy']
-        self.segment_masks = ks['masks']
         self.segment_rotations = ks['rotations']
         self.segment_ledges = ks['left_edges']
         self.segment_redges = ks['right_edges']
         self.segment_radial_diameters = ks['radial_diameters']
         self.segment_ids = ks['ids']
 
-        self.amp = pak['amplitude_mask']
+        self.amp, masks = _render_aperture(
+            x, y, pak['sdf'], [self.center_window, *self.segment_windows],
+            [cs['sdf'], *ks['sdfs']], obscuration, sdf)
+        self.center_mask, *self.segment_masks = masks
 
         self.x = x
         self.y = y
@@ -605,6 +603,7 @@ class CompositeKeystoneAperture:
 def _composite_keystone_aperture(x, y, center_circle_diameter,
                                  rings, ring_radius, segments_per_ring,
                                  rotation_per_ring, radial_gap, azimuthal_gap):
+    """Return keystone geometry and signed distances, +inf outside the windows."""
     # one of the things this function returns are the "edges" of a segment
     #
     # consider the ASCII art,
@@ -639,9 +638,12 @@ def _composite_keystone_aperture(x, y, center_circle_diameter,
     if isinstance(radial_gap, numbers.Number):
         radial_gap = [radial_gap] * rings
 
+    if isinstance(azimuthal_gap, numbers.Number):
+        azimuthal_gap = [azimuthal_gap] * rings
+
     center_radius = center_circle_diameter / 2
 
-    local_masks = []
+    local_sdfs = []
     local_coords = []
     segment_ids = []
     all_centers = []
@@ -650,35 +652,27 @@ def _composite_keystone_aperture(x, y, center_circle_diameter,
     left_edges = []
     right_edges = []
     radial_diameters = []
-    primary_mask = np.zeros(x.shape, dtype=config.precision)
-    all_spiders = np.zeros(x.shape, dtype=bool)
+    aperture_sdf = np.full(x.shape, np.inf, dtype=config.precision)
     corners = []
     idods = []
 
     dx = x[0, 1] - x[0, 0]
-    r, t = cart_to_polar(x, y)
-    # t in [-pi,pi]
-    # everything is (much) easier in [0,2pi]
-    # numbers positive means all cases are low<t & hi>t
-    # t += np.pi
-    ccx = int(np.ceil(x.shape[1]/2))
-    ccy = int(np.ceil(y.shape[0]/2))
+    ccx = x.shape[1] // 2
+    ccy = y.shape[0] // 2
 
     center_diameter_samples = math.ceil(center_circle_diameter / dx)
     win = _local_window(ccy, ccx, (0, 0), dx, center_diameter_samples, x, y)
     center_xx = x[win]
     center_yy = y[win]
-    center_rr = r[win]
-    center_tt = t[win]
-    center_mask = antialias(circle_sdf(center_radius, center_rr), dx)
-    primary_mask[win] = center_mask
+    center_rr, center_tt = cart_to_polar(center_xx, center_yy)
+    center_sdf = np.asarray(circle_sdf(center_radius, center_rr), dtype=config.precision)
+    aperture_sdf[win] = center_sdf
     outer_radius = center_radius
 
     segment_id = 0
-    iterable = (segments_per_ring, ring_radius, radial_gap, rotation_per_ring)
-    # for ring in range(len(segments_per_ring)):
+    iterable = (segments_per_ring, ring_radius, radial_gap, azimuthal_gap, rotation_per_ring)
 
-    for (nsegments, local_radius, gap, rotation) in zip(*iterable):
+    for nsegments, local_radius, gap, az_gap, rotation in zip(*iterable):
         inner_radius = outer_radius + gap
         outer_radius = inner_radius + local_radius
 
@@ -697,14 +691,6 @@ def _composite_keystone_aperture(x, y, center_circle_diameter,
             # may be outside the usual corners
             lo = angle
             hi = angle+arc_rad
-            while hi > 2*np.pi:
-                hi = hi - 2*np.pi
-            while lo > 2*np.pi:
-                lo = lo - 2*np.pi
-
-            if hi < lo:
-                lo, hi = hi, lo
-
             mid = lo + arc_rad / 2
             center_angles.append(mid)
 
@@ -718,41 +704,30 @@ def _composite_keystone_aperture(x, y, center_circle_diameter,
             rr = arr[:, 0]
             tt = arr[:, 1]
             xx, yy = polar_to_cart(rr, tt)
-            minx = min(xx)
-            maxx = max(xx)
-            miny = min(yy)
-            maxy = max(yy)
-            rangex = maxx - minx
-            rangey = maxy - miny
-            samples = math.ceil(max((rangex/dx, rangey/dx))/2)
-            samples = [math.ceil(v/dx/2) for v in (rangex, rangey)]
-            cx = minx + rangex/2
-            cy = miny + rangey/2
-
-            # now knowing where the center of the array is, crop out
-            # the window and compute the arc
-            # this center is the center of the window, which is not the same
-            # as the center of the segment
-            center = (cx, cy)
+            # Arc extrema may lie between the corners and the midpoint.
+            quarter = np.pi / 2
+            axes = np.arange(math.ceil(lo / quarter), math.floor(hi / quarter) + 1)
+            ax, ay = polar_to_cart(outer_radius, axes * quarter)
+            xs = np.concatenate((xx, ax))
+            ys = np.concatenate((yy, ay))
+            minx, maxx = xs.min(), xs.max()
+            miny, maxy = ys.min(), ys.max()
+            samples = [math.ceil(v / (2*dx)) + 2 for v in (maxx-minx, maxy-miny)]
+            center = ((minx+maxx)/2, (miny+maxy)/2)
             window = _local_window(ccy, ccx, center, dx, samples, x, y)
-            xxx = x[window]
-            yyy = y[window]
-            rr = r[window]
-            tt = t[window]
-            # radial (ring) edges are antialiased via SDF; the angular wedge
-            # cut stays a hard boolean gate (no wedge SDF in geometry.py)
-            arc = antialias(annulus_sdf(inner_radius, outer_radius, rr), dx)
-            ang_mask = (tt > lo) & (tt < hi)
-            if (lo < np.pi) & (hi > np.pi):
-                ang_mask |= (tt < (hi-2*np.pi))
-            elif (lo >= np.pi) & (hi > np.pi):
-                llo = lo - 2*np.pi
-                lhi = hi - 2*np.pi
-                ang_mask = (tt > llo) & (tt < lhi)
-                lo, hi = llo, lhi
-
-            mask = arc * ang_mask
-            primary_mask[window] = np.maximum(primary_mask[window], mask)
+            xxx, yyy = x[window], y[window]
+            d = annulus_sdf(inner_radius, outer_radius, np.hypot(xxx, yyy))
+            if nsegments == 1:
+                gap_sdf = spider_sdf(1, az_gap, xxx, yyy, rotation=lo, rotation_is_rad=True)
+                d = subtract(d, gap_sdf)
+            else:
+                # Offset each radial edge inward by half the gap.
+                half_gap = az_gap / 2
+                left = xxx * np.sin(lo) - yyy * np.cos(lo)
+                right = yyy * np.cos(hi) - xxx * np.sin(hi)
+                d = intersect(d, left + half_gap, right + half_gap)
+            d = np.asarray(d, dtype=config.precision)
+            aperture_sdf[window] = union(aperture_sdf[window], d)
 
             # now compute the edges and center coordinate of the segment
             # for OPD expansions later
@@ -766,10 +741,8 @@ def _composite_keystone_aperture(x, y, center_circle_diameter,
             xxc = [cid[0], cod[0]]
             yyc = [cid[1], cod[1]]
 
-            # below here is the spider, which we don't care about beyond the
-            # mask, and we need to store some stuff
             segment_ids.append(segment_id)
-            local_masks.append(mask)
+            local_sdfs.append(d)
             local_coords.append((xxx-center[0], yyy-center[1]))
             all_centers.append(center)
             windows.append(window)
@@ -780,40 +753,13 @@ def _composite_keystone_aperture(x, y, center_circle_diameter,
             corners.append((xx, yy))
             segment_id += 1
 
-            # now make the spider between this arc and the next
-            # want to cut out a local window at the seam
-            # so use c2, c4, which are the "right hand" corners
-            minx = min(xx[1], xx[3])
-            maxx = max(xx[1], xx[3])
-            miny = min(yy[1], yy[3])
-            maxy = max(yy[1], yy[3])
-            rangex = maxx - minx
-            rangey = maxy - miny
-            samples = tuple(math.ceil(v) for v in (rangex/dx + gap/dx, rangey/dx + gap/dx))  # NOQA - length
-            cx = minx + rangex/2
-            cy = miny + rangey/2
-
-            window = _local_window(ccy, ccx, (cx, cy), dx, samples, x, y)
-            xx = x[window]
-            yy = y[window]
-            rr = r[window]
-            # TODO: this can be optimized with fewer bitwise inversions?
-            spid = spider(1, azimuthal_gap, xx, yy, rotation=hi, rotation_is_rad=True)  # NOQA - length
-
-            low_cut = circle_sdf(inner_radius, rr) > 0
-            hi_cut = circle_sdf(outer_radius, rr) <= 0
-            spid &= low_cut
-            spid &= hi_cut
-            all_spiders[window] |= spid
-
-    primary_mask[all_spiders] = 0
     return {
         'center_segment': {
             'x': center_xx,
             'y': center_yy,
             'r': center_rr,
             't': center_tt,
-            'mask': center_mask,
+            'sdf': center_sdf,
             'window': win,
         },
         'keystones': {
@@ -822,12 +768,12 @@ def _composite_keystone_aperture(x, y, center_circle_diameter,
             'ids_ods': idods,
             'windows': windows,
             'local_xy': local_coords,
-            'masks': local_masks,
+            'sdfs': local_sdfs,
             'rotations': center_angles,
             'left_edges': left_edges,
             'right_edges': right_edges,
             'radial_diameters': radial_diameters,
             'ids': segment_ids,
         },
-        'amplitude_mask': primary_mask,
+        'sdf': aperture_sdf,
     }
