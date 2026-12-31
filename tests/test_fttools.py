@@ -224,21 +224,3 @@ def test_fftdft_nbytes_reports_phase_vectors():
     x, y, fx, fy = _fft_equivalent_coords(8)
     op = FFTDFT(x, y, fx, fy)
     assert op.nbytes() == 4 * 8 * 16
-
-
-@pytest.mark.parametrize('zoom', [0.5, 2, (2, 3)])
-def test_fourier_resample_preserves_constant_field(zoom):
-    data = np.ones((8, 8))
-
-    out = fttools.fourier_resample(data, zoom)
-
-    np.testing.assert_allclose(out, 1, atol=1e-12)
-
-
-def test_fourier_resample_preserves_complex_data():
-    data = np.ones((8, 8), dtype=complex) * (1 + 2j)
-
-    out = fttools.fourier_resample(data, 2)
-
-    assert np.iscomplexobj(out)
-    np.testing.assert_allclose(out, 1 + 2j, atol=1e-12)

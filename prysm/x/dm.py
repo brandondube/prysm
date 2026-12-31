@@ -1,13 +1,11 @@
 """Deformable Mirrors."""
 import copy
 
-from prysm.conf import config
 from prysm.mathops import np, fft, is_odd
-from prysm.fttools import forward_ft_unit, fourier_resample, crop_center, pad2d
+from prysm.fttools import crop_center, pad2d
+from prysm.resampling import CubicWarp
 from prysm.convolution import apply_transfer_functions
 from prysm.coordinates import (
-    warp,
-    apply_homography,
     make_rotation_matrix,
     drop_z_3d_transformation,
     make_homomorphic_translation_matrix,
@@ -63,24 +61,23 @@ def prepare_actuator_lattice(shape, Nact, sep, dtype):
     }
 
 
-def prepare_fwd_reverse_projection_coordinates(shape, rot):
-    # 1. make the matrix that describes the rigid body transformation
-    # 2. make the coordinate grid (in "pixels") for the data
-    # 3. project the coordinates "forward" (for forward_model())
-    # 4. project the coordinates "backwards" (for backprop)
+def _projection_matrix(shape, rot):
     R = make_rotation_matrix(rot)
     oy, ox = [(s-1)/2 for s in shape]
-    y, x = [np.arange(s, dtype=config.precision) for s in shape]
-    x, y = np.meshgrid(x, y)
     Tin = make_homomorphic_translation_matrix(-ox, -oy)
     Tout = make_homomorphic_translation_matrix(ox, oy)
-    R = promote_3d_transformation_to_homography(R)
-    Mfwd = Tout@(R@Tin)
-    Mfwd = drop_z_3d_transformation(Mfwd)
-    Mifwd = np.linalg.inv(Mfwd)
-    xfwd, yfwd = apply_homography(Mifwd, x, y)
-    xrev, yrev = apply_homography(Mfwd, x, y)
-    return (xfwd, yfwd), (xrev, yrev)
+    R = np.asarray(promote_3d_transformation_to_homography(R))
+    return drop_z_3d_transformation(Tout@(R@Tin))
+
+
+def _resize_center(array, shape):
+    """Crop or zero-pad each axis. Swapping the shapes gives the adjoint."""
+    common = tuple(min(i, o) for i, o in zip(array.shape, shape))
+    if common != array.shape:
+        array = crop_center(array, common)
+    if common != shape:
+        array = pad2d(array, out_shape=shape)
+    return array
 
 
 class DM:
@@ -89,23 +86,16 @@ class DM:
                  upsample=1, project_centering='fft'):
         """Create a new DM model.
 
-        This model is based on convolution of a 'poke lattice' with the influence
-        function.  It has the following idiosyncracies:
-
-            1.  The poke lattice is always "FFT centered" on the array, i.e.
-                centered on the sample which would contain the DC frequency bin
-                after an FFT.
-            2.  The rotation is applied in the same sampling as ifn
-            3.  Shifts and resizing are applied using a Fourier method and not
-                subject to quantization
+        The actuator lattice is FFT centered and convolved with the influence
+        function. A cached Catmull-Rom interpolation applies translation,
+        rotation and zoom together. Samples outside the input grid are zero.
+        Create a new DM to change the sampling or geometry.
 
         Parameters
         ----------
         ifn : ndarray
-            influence function; assumes the same for all actuators and must
-            be the same shape as (x,y).  Assumed centered on N//2th sample of x, y.
-            Assumed to be well-conditioned for use in convolution, i.e.
-            compact compared to the array holding it
+            shared influence function with its origin at [0, 0]. Apply
+            ifftshift to an influence function centered at shape // 2.
         Nout : int or tuple of int, length 2
             number of samples in the output array; see notes for details
         Nact : int or tuple of int, length 2
@@ -121,9 +111,8 @@ class DM:
             shifts in image coordinates (origin lower left).
         rot : tuple of int, length <= 3
             (Z, Y, X) rotations; see coordinates.make_rotation_matrix
-        upsample : float
-            upsampling factor used in determining output resolution, if it is different
-            to the resolution of ifn.
+        upsample : float or pair of floats
+            output sampling factor in (y, x) order
         project_centering : str, {'fft', 'interpixel'}
             how to deal with centering when projecting the surface into the beam normal
             fft = the N/2 th sample, rounded to the right, defines the origin.
@@ -148,8 +137,6 @@ class DM:
         if isinstance(sep, int):
             sep = (sep, sep)
 
-        s = ifn.shape
-
         # stash inputs and some computed values on self
         self.ifn = ifn
         self.Ifn = fft.fft2(ifn)
@@ -161,7 +148,18 @@ class DM:
         # i.e. R @ [0, 0, 1] -> R[:, 2]; in-plane (Z) rotations leave it at 1.
         self.obliquity = float(make_rotation_matrix(rot)[2, 2])
         self.rot = rot
+        self.needs_rot = any(abs(angle) > 1e-8 for angle in rot)
         self.upsample = upsample
+
+        zoom = (upsample, upsample) if np.isscalar(upsample) else tuple(upsample)
+        self._projection = None
+        self.Nintermediate = ifn.shape
+        if self.needs_rot or any(shift) or zoom != (1, 1):
+            transform = _projection_matrix(ifn.shape, rot) if self.needs_rot else None
+            self._projection = CubicWarp.from_transform(
+                ifn.shape, zoom, transform, shift, dtype=self.Ifn.real.dtype,
+            )
+            self.Nintermediate = self._projection.output_shape
 
         # prepare the poke array and supplimentary integer arrays needed to
         # copy it into the working array
@@ -172,36 +170,8 @@ class DM:
         self.ixx = out['ixx']
         self.iyy = out['iyy']
 
-        self.needs_rot = True
-        if np.allclose(rot, [0, 0, 0]):
-            self.needs_rot = False
-            self.projx = None
-            self.projy = None
-            self.invprojx = None
-            self.invprojy = None
-        else:
-            fwd, rev = prepare_fwd_reverse_projection_coordinates(s, rot)
-            self.projx, self.projy = fwd
-            self.invprojx, self.invprojy = rev
-
-        # shift data
-        if shift[0] != 0 or shift[1] != 0:
-            # caps = Fourier variable (x -> X, y -> Y)
-            # make 2pi/px phase ramps in 1D (much faster)
-            # then broadcast them to 2D when they're used as transfer functions
-            # in a Fourier convolution
-            Y, X = [forward_ft_unit(1, s, shift=False) for s in s]
-            Xramp = np.exp(X * (-2j * np.pi * shift[0]))
-            Yramp = np.exp(Y * (-2j * np.pi * shift[1]))
-            shpx = s
-            shpy = tuple(reversed(s))
-            Xramp = np.broadcast_to(Xramp, shpx)
-            Yramp = np.broadcast_to(Yramp, shpy).T
-            self.Xramp = Xramp
-            self.Yramp = Yramp
-            self.tf = [self.Ifn * self.Xramp * self.Yramp]
-        else:
-            self.tf = [self.Ifn]
+        self.tf = [self.Ifn]
+        self._tf_adjoint = [self.Ifn.conj()]
 
     def copy(self):
         """Make a (deep) copy of this DM."""
@@ -252,25 +222,11 @@ class DM:
 
         # self.dx is unused inside apply tf, but :shrug:
         sfe = apply_transfer_functions(self.poke_arr, None, self.tf, shift=False)
-        if self.needs_rot:
-            warped = warp(sfe, self.projx, self.projy)
-        else:
-            warped = sfe
+        warped = self._projection(sfe) if self._projection is not None else sfe
         if wfe:
             warped *= (2*self.obliquity)
 
-        if self.upsample != 1:
-            warped = fourier_resample(warped, self.upsample)
-
-        self.Nintermediate = warped.shape
-
-        if warped.shape[0] < self.Nout[0]:
-            # need to pad
-            warped = pad2d(warped, out_shape=self.Nout)
-        elif warped.shape[0] > self.Nout[1]:
-            warped = crop_center(warped, out_shape=self.Nout)
-
-        return warped
+        return _resize_center(warped, self.Nout)
 
     def render_adjoint(self, protograd, wfe=True):
         """Apply the adjoint of render().
@@ -308,24 +264,13 @@ class DM:
         Not compatible with complex valued protograd
 
         """
-        if protograd.shape[0] > self.Nintermediate[0]:
-            # forward padded, we need to crop
-            protograd = crop_center(protograd, out_shape=self.Nintermediate)
-        elif protograd.shape[0] < self.Nintermediate[0]:
-            # forward cropped, we need to pad
-            protograd = pad2d(protograd, out_shape=self.Nintermediate)
-
-        if self.upsample != 1:
-            upsample = self.ifn.shape[0]/protograd.shape[0]
-            protograd = fourier_resample(protograd, upsample)
+        protograd = _resize_center(protograd, self.Nintermediate)
 
         if wfe:
-            protograd *= (2*self.obliquity)
+            protograd = protograd * (2*self.obliquity)
 
-        # return protograd
-        if self.needs_rot:
-            protograd = warp(protograd, self.invprojx, self.invprojy)
+        if self._projection is not None:
+            protograd = self._projection.adjoint(protograd)
 
-        # return protograd
-        in_actuator_space = apply_transfer_functions(protograd, None, np.conj(self.tf), shift=False)
+        in_actuator_space = apply_transfer_functions(protograd, None, self._tf_adjoint, shift=False)
         return in_actuator_space[self.iyy, self.ixx]

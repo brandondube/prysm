@@ -3,39 +3,10 @@ import copy
 from numbers import Number
 from collections.abc import Iterable
 
-from .mathops import np, interpolate
-from .coordinates import cart_to_polar, make_xy_grid, uniform_cart_to_polar, polar_to_cart, optimize_xy_separable
+from .mathops import np
+from .coordinates import cart_to_polar, make_xy_grid, uniform_cart_to_polar, polar_to_cart
+from .resampling import CubicWarp
 from .plotting import share_fig_ax
-
-
-def fix_interp_pair(x, y):
-    """Ensure that x, y have the same shape.  If either is scalar, it is broadcast for each value in the other.
-
-    Parameters
-    ----------
-    x : float or Iterable
-        x data
-    y : float or Iterable
-        y data
-
-    Returns
-    -------
-    Iterable, Iterable
-        x, y
-
-    """
-    if y is None:
-        y = 0
-
-    if x is None:
-        x = 0
-
-    if isinstance(x, Iterable) and not isinstance(y, Iterable):
-        y = [y] * len(x)
-    elif isinstance(y, Iterable) and not isinstance(x, Iterable):
-        x = [x] * len(y)
-
-    return x, y
 
 
 class RichData:
@@ -62,7 +33,6 @@ class RichData:
         """
         self.dx = dx
         self.wavelength = wavelength
-        self.interpf_x, self.interpf_y, self.interpf_2d = None, None, None
         self._x, self._y, self._r, self._t = None, None, None, None
         self._data = None
         self.data = data
@@ -76,7 +46,6 @@ class RichData:
     def data(self, data):
         old_shape = None if self._data is None else self._data.shape
         self._data = data
-        self.interpf_x = self.interpf_y = self.interpf_2d = None
         if old_shape is not None and old_shape != data.shape:
             self._x = self._y = self._r = self._t = None
 
@@ -90,11 +59,21 @@ class RichData:
         """Proxy to phase or data size."""
         return self.data.size
 
+    def _make_xy(self):
+        """Fill missing coordinates without overwriting a custom axis."""
+        existing = self._x if self._x is not None else self._y
+        grid = existing is None or existing.ndim == 2
+        x, y = make_xy_grid(self.shape, dx=self.dx, grid=grid)
+        if self._x is None:
+            self._x = x
+        if self._y is None:
+            self._y = y
+
     @property
     def x(self):
-        """X coordinate axis, 1D."""
+        """X coordinates."""
         if self._x is None:
-            self._x, self._y = make_xy_grid(self.data.shape, dx=self.dx)
+            self._make_xy()
 
         return self._x
 
@@ -103,13 +82,12 @@ class RichData:
         """Set a new value for the X array."""
         self._x = x
         self._r = self._t = None
-        self.interpf_x = self.interpf_y = self.interpf_2d = None
 
     @property
     def y(self):
-        """Y coordinate axis, 1D."""
+        """Y coordinates."""
         if self._y is None:
-            self._x, self._y = make_xy_grid(self.data.shape, dx=self.dx)
+            self._make_xy()
 
         return self._y
 
@@ -118,7 +96,6 @@ class RichData:
         """Set a new value for the Y array."""
         self._y = y
         self._r = self._t = None
-        self.interpf_x = self.interpf_y = self.interpf_2d = None
 
     @property
     def r(self):
@@ -181,98 +158,52 @@ class RichData:
             twosided = self._default_twosided
 
         x, y = self.x, self.y
-        x = x[0]
-        y = y[..., 0]
+        if x.ndim == 2:
+            x = x[0, :]
+        if y.ndim == 2:
+            y = y[:, 0]
 
         return Slices(data=self.data, x=x, y=y, twosided=twosided)
 
-    def _make_interp_function_2d(self):
-        """Generate a 2D interpolation function for this instance, used in sampling with exact_xy.
-
-        Returns
-        -------
-        scipy.interpolate.RegularGridInterpolator
-            interpolator instance.
-
-        """
-        x, y = self.x, self.y
-        x, y = optimize_xy_separable(x, y)
-        x = np.ascontiguousarray(x)
-        y = np.ascontiguousarray(y)
-        x = np.squeeze(x)
-        y = np.squeeze(y)
-        if self.interpf_2d is None:
-            self.interpf_2d = interpolate.RegularGridInterpolator((y, x), self.data)
-
-        return self.interpf_2d
-
-    def _make_interp_function_xy1d(self):
-        """Generate two interpolation functions for the xy slices.
-
-        Returns
-        -------
-        self.interpf_x : scipy.interpolate.interp1d
-            x interpolator
-        self.interpf_y : scipy.interpolate.interp1d
-            y interpolator
-
-        """
-        slc = self.slices()
-        if self.interpf_x is None or self.interpf_y is None:
-            ux, x = slc.x
-            uy, y = slc.y
-            ux = np.ascontiguousarray(ux)
-            uy = np.ascontiguousarray(uy)
-            x = np.ascontiguousarray(x)
-            y = np.ascontiguousarray(y)
-
-            self.interpf_x = interpolate.interp1d(ux, x)
-            self.interpf_y = interpolate.interp1d(uy, y)
-
-        return self.interpf_x, self.interpf_y
-
     def exact_polar(self, rho, phi=None):
-        """Retrieve data at the specified radial coordinates pairs.
+        """Sample the cubic spline at broadcastable polar coordinates.
 
         Parameters
         ----------
-        rho : iterable
+        rho : array_like
             radial coordinate(s) to sample
-        phi : iterable
-            azimuthal coordinate(s) to sample
+        phi : array_like, optional
+            azimuthal angle(s) in radians, default zero
 
         Returns
         -------
         ndarray
-            data at the given points
+            interpolated values, with NaN outside either axis
 
         """
-        self._make_interp_function_2d()
-
-        rho, phi = fix_interp_pair(rho, phi)
-        x, y = polar_to_cart(rho, phi)
-        return self.interpf_2d((y, x), method='linear')
+        rho = 0 if rho is None else np.asarray(rho)
+        phi = 0 if phi is None else np.asarray(phi)
+        return self.exact_xy(*polar_to_cart(rho, phi))
 
     def exact_xy(self, x, y=None):
-        """Retrieve data at the specified X-Y frequency pairs.
+        """Sample the cubic spline at broadcastable Cartesian coordinates.
 
         Parameters
         ----------
-        x : iterable
+        x : array_like
             X coordinate(s) to retrieve
-        y : iterable
-            Y coordinate(s) to retrieve
+        y : array_like, optional
+            Y coordinate(s) to retrieve, default zero
 
         Returns
         -------
         ndarray
-            data at the given points
+            interpolated values, with NaN outside either axis
 
         """
-        self._make_interp_function_2d()
-
-        x, y = fix_interp_pair(x, y)
-        return self.interpf_2d((y, x), method='linear')
+        x = 0 if x is None else x
+        y = 0 if y is None else y
+        return CubicWarp.from_coordinates(self.x, self.y, x, y)(self.data)
 
     def exact_x(self, x):
         """Return data at an exact x coordinate along the y=0 axis.
@@ -285,11 +216,10 @@ class RichData:
         Returns
         -------
         ndarray
-            ndarray of values
+            interpolated values, with NaN outside either axis
 
         """
-        self._make_interp_function_xy1d()
-        return self.interpf_x(x)
+        return self.exact_xy(x, 0)
 
     def exact_y(self, y):
         """Return data at an exact y coordinate along the x=0 axis.
@@ -302,11 +232,10 @@ class RichData:
         Returns
         -------
         ndarray
-            ndarray of values
+            interpolated values, with NaN outside either axis
 
         """
-        self._make_interp_function_xy1d()
-        return self.interpf_y(y)
+        return self.exact_xy(0, y)
 
     def plot2d(self, xlim=None, ylim=None, clim=None, cmap=None,
                log=False, power=1, interpolation=None,

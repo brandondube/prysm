@@ -70,6 +70,17 @@ def test_uniform_cart_to_polar_preserves_constant_field():
     np.testing.assert_allclose(result, 1)
 
 
+def test_uniform_cart_to_polar_cubic_on_rectangular_meshgrid():
+    x, y = coordinates.make_xy_grid((5, 8), dx=1)
+    rho, phi, result = coordinates.uniform_cart_to_polar(x, y, x**2 + 1j*y**2)
+    assert result.shape == (phi.size, rho.size) == x.shape
+    np.testing.assert_allclose(result[0, :4], rho[:4]**2)
+    np.testing.assert_allclose(result[1, 1], 1j*rho[1]**2, atol=1e-14)
+    assert np.isnan(result[0, -1])
+    assert np.isnan(result[1, -1])
+    assert result[2, -1] == pytest.approx(16)
+
+
 @pytest.mark.parametrize('zyx', [(1, 2, 3), (-10, 25, 40), (90, 0, -45)])
 def test_make_rotation_matrix_matches_scipy(zyx):
     from scipy.spatial.transform import Rotation as R
@@ -81,15 +92,6 @@ def test_make_rotation_matrix_matches_scipy(zyx):
     sp = R.from_euler('XYZ', [x, y, z], degrees=True).as_matrix()
     pry = coordinates.make_rotation_matrix(zyx)
     assert np.allclose(sp, pry)
-
-
-def test_warp_identity_coordinates_returns_input():
-    z = np.arange(16, dtype=float).reshape(4, 4)
-    yy, xx = np.indices(z.shape)
-
-    out = coordinates.warp(z, xx, yy)
-
-    np.testing.assert_allclose(out, z, atol=1e-14)
 
 
 def test_solve_for_planar_homography_maps_source_to_destination():

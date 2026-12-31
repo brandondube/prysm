@@ -73,6 +73,18 @@ todo_include_todos = True
 #
 # html_theme = 'alabaster'
 html_theme = 'pydata_sphinx_theme'
+templates_path = ['_templates']
+html_css_files = ['navbar.css']
+
+
+def _navbar_context(app, pagename, templatename, context, doctree):
+    """Use the same pages and ordering as the Sphinx toctrees."""
+    context['nav_children'] = app.env.toctree_includes
+    context['nav_titles'] = app.env.titles
+
+
+def setup(app):
+    app.connect('html-page-context', _navbar_context)
 
 # Theme options are theme-specific and customize the look and feel of a theme
 # further.  For a list of options available for each theme, see the
@@ -166,6 +178,12 @@ autodoc_default_options = {
     'show-inheritance': True,
     'inherited-members': True,
 }
+
+
+# napoleon renders each word of a numpydoc type spec (e.g. the "shape" in
+# "ndarray, shape (N,)") as a py cross-reference; "shape" matches several
+# documented attributes and resolves ambiguously.  Silence only that subtype.
+suppress_warnings = ['ref.python']
 
 
 # nbsphinx conf

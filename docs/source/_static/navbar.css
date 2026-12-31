@@ -1,0 +1,11 @@
+.bd-navbar-elements .dropdown-menu {
+  max-height: calc(100dvh - 6rem);
+  overflow-y: auto;
+}
+
+/* Keep the search button compact until the full label fits beside the links. */
+@media (max-width: 1199px) {
+  .bd-header .search-button-field > span {
+    display: none;
+  }
+}

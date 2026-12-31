@@ -28,11 +28,11 @@ Surfaces and shapes
 .. automodule:: prysm.x.raytracing.aperture
     :members:
 
-=================
-Diffractive phase
-=================
+========================
+Diffractive optical path
+========================
 
-.. automodule:: prysm.x.raytracing.phase
+.. automodule:: prysm.x.raytracing.opl
     :members:
 
 ===========================

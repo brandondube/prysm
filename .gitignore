@@ -86,13 +86,13 @@ docs/source/user_guide/foo.png
 *.sublime-workspace
 
 # how development works
-nb/*
-
-# refractiveindex database
-_riidb/*
+/nb
 
 # plans
 /plans
 
 # scratch space
-/scratch*
+/scratch
+
+# raytraceing play space
+/_raytracingexamples

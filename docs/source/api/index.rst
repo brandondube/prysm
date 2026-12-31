@@ -10,7 +10,7 @@ API Reference
    conf
    convolution
    coordinates
-   degredations
+   degradations
    detector
    fttools
    geometry
@@ -24,6 +24,7 @@ API Reference
    propagation
    psf
    refractive
+   resampling
    sample_data
    segmented
    thinfilm

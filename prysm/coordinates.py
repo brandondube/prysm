@@ -4,8 +4,9 @@
 import numpy as truenp
 
 from .conf import config
-from .mathops import np, interpolate, ndimage
+from .mathops import np
 from .fttools import fftrange
+from .resampling import CubicWarp
 
 
 def optimize_xy_separable(x, y):
@@ -270,14 +271,12 @@ def apply_tilt_decenter(P, R, tilt=None, decenter=None,
 
 
 def uniform_cart_to_polar(x, y, data):
-    """Interpolate data uniformly sampled in cartesian coordinates to polar coordinates.
+    """Sample a Cartesian grid at uniform polar coordinates with a cubic spline.
 
     Parameters
     ----------
-    x : ndarray
-        sorted 1D array of x sample pts
-    y : ndarray
-        sorted 1D array of y sample pts
+    x, y : ndarray
+        strictly monotone column and row axes or their meshgrid
     data : ndarray
         data sampled over the (x,y) coordinates
 
@@ -288,60 +287,22 @@ def uniform_cart_to_polar(x, y, data):
     phi : ndarray
         samples for interpolated values
     f(rho,phi) : ndarray
-        data uniformly sampled in (rho,phi)
+        data indexed by angle and radius, with NaN outside either input axis
 
     """
-    # create a set of polar coordinates to interpolate onto
-    xmin, xmax = x.min(), x.max()
-    ymin, ymax = y.min(), y.max()
-
-    _max = max(abs(np.asarray([xmin, xmax, ymin, ymax])))
-
-    rho = np.linspace(0, _max, len(x))
-    phi = np.linspace(0, 2 * np.pi, len(y))
-    rv, pv = np.meshgrid(rho, phi)
-
-    # map points to x, y and make a grid for the original samples
-    xv, yv = polar_to_cart(rv, pv)
-
+    ny, nx = data.shape
+    radius = np.maximum(np.abs(x).max(), np.abs(y).max())
+    rho = np.linspace(0, radius, nx)
+    phi = np.linspace(0, 2 * np.pi, ny)
+    # Bound temporary storage for the 16 weights and indices per point.
+    rows = max(1, 65536 // nx)
     data = np.ascontiguousarray(data)
-
-    if not x.flags.owndata:
-        x = x.copy()
-        x.setflags(write=True)
-
-    if not y.flags.owndata:
-        y = y.copy()
-        y.setflags(write=True)
-
-    # interpolate the function onto the new points
-    f = interpolate.RegularGridInterpolator((y, x), data, bounds_error=False, fill_value=0)
-    return rho, phi, f((yv, xv), method='linear')
-
-
-def resample_2d(array, sample_pts, query_pts, kind='cubic'):
-    """Resample 2D array to be sampled along queried points.
-
-    Parameters
-    ----------
-    array : ndarray
-        2D array
-    sample_pts : tuple
-        pair of ndarray objects that contain the x and y sample locations,
-        each array should be 1D
-    query_pts : tuple
-        points to interpolate onto, also 1D for each array
-    kind : str, {'linear', 'cubic', 'quintic'}
-        kind / order of spline to use
-
-    Returns
-    -------
-    ndarray
-        array resampled onto query_pts
-
-    """
-    interpf = interpolate.RegularGridInterpolator(sample_pts, array, method=kind)
-    return interpf(query_pts)
+    polar = np.empty(data.shape, dtype=np.result_type(data.dtype, config.precision))
+    for start in range(0, ny, rows):
+        angles = slice(start, start + rows)
+        xv, yv = polar_to_cart(rho, phi[angles, None])
+        polar[angles] = CubicWarp.from_coordinates(x, y, xv, yv)(data)
+    return rho, phi, polar
 
 
 def make_xy_grid(shape, *, dx=0, diameter=0, grid=True):
@@ -642,37 +603,6 @@ def solve_for_planar_homography(src, dst):
     else:
         H = H / np.linalg.norm(H)
     return H
-
-
-def warp(img, xnew, ynew):
-    """Warp an image, via "pull" and not "push".
-
-    Parameters
-    ----------
-    img : ndarray
-        2D ndarray
-    xnew : ndarray
-        2D array containing x or column coordinates to look up in img
-    ynew : ndarray
-        2D array containing y or row    coordinates to look up in img
-
-    Returns
-    -------
-    ndarray
-        "pulled" warped image
-
-    Notes
-    -----
-    The meaning of pull is that the indices of the output array indices
-    are the output image coordinates, in other words xnew/ynew specify
-    the coordinates in img, at which each output pixel is looked up
-
-    this is a dst->src mapping, aka "pull" in common image processing
-    vernacular
-
-    """
-    # user provides us (x, y), we provide scipy (row, col) = (y, x)
-    return ndimage.map_coordinates(img, (ynew, xnew))
 
 
 def distort_annular_grid(r, eps):

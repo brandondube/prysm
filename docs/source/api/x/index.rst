@@ -1,6 +1,6 @@
-*
-x
-*
+*******
+prysm.x
+*******
 
 Experimental modules, not subject to stability or compatibility guarantees
 

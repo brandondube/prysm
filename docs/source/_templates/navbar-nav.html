@@ -1,0 +1,38 @@
+{% set ancestors = parents | map(attribute='link') | list %}
+{% macro link(page, dropdown=false, label=none) %}
+  <li class="nav-item{% if page == pagename or pathto(page) in ancestors %} current active{% endif %}">
+    <a class="nav-link nav-internal{% if dropdown %} dropdown-item text-wrap{% endif %}"
+       href="{{ pathto(page) }}">{{ label or nav_titles[page].astext() | e }}</a>
+  </li>
+{% endmacro %}
+
+{% macro menu(title, pages, overview=none) %}
+  {% set id = unique_html_id('prysm-nav') %}
+  <li class="nav-item dropdown">
+    <button class="btn dropdown-toggle nav-item" type="button" data-bs-toggle="dropdown"
+            aria-expanded="false" aria-controls="{{ id }}">{{ title }}</button>
+    <ul id="{{ id }}" class="dropdown-menu{% if not overview %} dropdown-menu-lg-end{% endif %}">
+      {% if overview %}
+        {{ link(overview, true, 'Overview') }}
+        <li><hr class="dropdown-divider"></li>
+      {% endif %}
+      {% for page in pages %}
+        {{ link(page, true) }}
+      {% endfor %}
+    </ul>
+  </li>
+{% endmacro %}
+
+{% set groups = ['college', 'api/x/index'] %}
+{% set direct = ['tutorials/index', 'how-tos/index', 'api/index'] %}
+<nav aria-label="Main">
+  <ul class="bd-navbar-elements navbar-nav">
+    {% for page in groups %}
+      {{ menu(nav_titles[page].astext() | e, nav_children[page], page) }}
+    {% endfor %}
+    {% for page in direct %}
+      {{ link(page) }}
+    {% endfor %}
+    {{ menu('More', nav_children[root_doc] | reject('in', groups + direct)) }}
+  </ul>
+</nav>

@@ -69,7 +69,7 @@ special routines for annular apertures:
   from this function, and they will be orthogonal over the annulus.
 
 * :func:`~prysm.polynomials.orthogonalize_modes` - using a QR factorization
-  (more stable gramm-schmidt style process) approach to generate numerically
+  (a more stable Gram-Schmidt-style process) to generate numerically
   orthogonalized modes.
 
 * :func:`~prysm.polynomials.normalize_modes` - normalize modes so that they are
@@ -152,7 +152,7 @@ Derivatives of Q polynomials, as for Zernikes:
 
 All of the :code:`_seq` polynomial functions have been revised.
 Previously, they returned generators to allow weighted sums of extremely high
-order expansions to be computed in a reduced memory footprint. This lead to the
+order expansions to be computed in a reduced memory footprint. This led to the
 most common usage being :code:`basis = array(list(xxx_sequence()))`.  This
 benefit has been more theoretical than practical, e.g. a 1000-term expansion at
 4096x4096 requires much less than 1GB of memory to hold the dense coefficient
@@ -285,7 +285,122 @@ The new API is:
   mdft() # call it
   mdft.adjoint() # adjoint operator for backpropagation
 
-The CZT class works in the same way.
+The :class:`~prysm.fttools.CZT` class works in the same way.  Its Bluestein
+factorization now applies separable one-dimensional convolutions and crops the
+intermediate result before transforming the second axis.  This reduces both
+runtime and peak workspace compared with a single padded two-dimensional
+convolution.
+
+The new :class:`~prysm.fttools.FFTDFT` class provides a faster direct-FFT
+factorization when the grids are FFT-compatible.  On each axis it requires
+``abs(input_spacing * output_spacing) == 1/L`` for an integer FFT length ``L``,
+with both the input and output lengths no greater than ``L``.  It supports
+shifted grids, rectangular arrays, both transform signs, and the adjoint API::
+
+  from prysm.fttools import FFTDFT
+
+  fftdft = FFTDFT(x, y, fx, fy)
+  focal = fftdft(pupil)
+  pupil_gradient = fftdft.adjoint(focal_gradient)
+
+The choice of executor depends strongly on the ratio of input to output size.
+The MDFT remains especially efficient when computing a small output crop, while
+FFTDFT is substantially faster for larger FFT-compatible outputs.  CZT supports
+arbitrary uniformly spaced grids and has better asymptotic behavior than MDFT
+at sufficiently large sizes.  Nonuniform grids require MDFT.
+
+The following table reports median warmed execution time for complex128 arrays
+over seven repetitions on Apple Silicon, using NumPy 2.4.6 with Accelerate and
+SciPy 1.17.1.  Operator construction is excluded because all three classes are
+designed to be constructed once and reused.
+
+.. list-table:: Reusable two-dimensional DFT executor benchmark
+   :header-rows: 1
+   :align: right
+
+   * - Input
+     - Output
+     - MDFT (ms)
+     - CZT (ms)
+     - FFTDFT (ms)
+     - Fastest
+   * - 128x128
+     - 128x128
+     - 0.144
+     - 0.456
+     - 0.135
+     - FFTDFT (1.07x)
+   * - 256x256
+     - 128x128
+     - 0.349
+     - 1.260
+     - 0.412
+     - MDFT
+   * - 512x512
+     - 128x128
+     - 1.030
+     - 4.056
+     - 1.668
+     - MDFT
+   * - 1024x1024
+     - 128x128
+     - 4.801
+     - 15.690
+     - 6.685
+     - MDFT
+   * - 512x512
+     - 256x256
+     - 2.657
+     - 6.625
+     - 2.304
+     - FFTDFT (1.15x)
+   * - 1024x1024
+     - 512x512
+     - 23.465
+     - 30.344
+     - 10.016
+     - FFTDFT (2.34x)
+   * - 128x128
+     - 256x256
+     - 0.396
+     - 1.775
+     - 0.651
+     - MDFT
+   * - 128x128
+     - 512x512
+     - 1.635
+     - 5.823
+     - 2.246
+     - MDFT
+   * - 256x256
+     - 256x256
+     - 0.996
+     - 2.945
+     - 0.706
+     - FFTDFT (1.41x)
+   * - 512x512
+     - 512x512
+     - 7.578
+     - 13.110
+     - 3.452
+     - FFTDFT (2.20x)
+   * - 1024x1024
+     - 1024x1024
+     - 58.123
+     - 70.845
+     - 17.607
+     - FFTDFT (3.30x)
+   * - 2048x2048
+     - 2048x2048
+     - 448.375
+     - 330.765
+     - 79.305
+     - FFTDFT (5.65x)
+
+At 1024x1024, the reusable cached data occupies 32 MiB for MDFT, 0.156 MiB
+for CZT, and 0.062 MiB for FFTDFT.  The exact runtime crossover is dependent on
+the FFT and BLAS implementations, so applications should benchmark their
+representative array shapes and backend.
 
 
 Segmented Systems
@@ -306,7 +421,7 @@ Bayer
 * :func:`~prysm.bayer.wb_prescale` now has additional :code:`safe` and
   :code:`saturation` kwargs for colorimetrically correct handling of saturation
 
-  New:
+New:
 
 * :func:`~prysm.bayer.demosaic_deinterlace` for deinterlace-style demosaicing,
   which cuts resolution by a factor of two but imparts no blur or color channel
@@ -322,6 +437,17 @@ New:
 
 * :func:`~prysm.psf.airydisk_efield`; new function that returns the complex
   electric field of an Airy disk.
+
+* :func:`~prysm.psf.ensquared_energy` integrates the PSF over a square of
+  the given full width.  Both it and :func:`~prysm.psf.encircled_energy`
+  take ``remove_tilt=True`` to center the detector on the circular centroid
+  of the squared PSF intensity.  By default the detector stays on axis.
+  The circle diameter or square width must fit within the shorter PSF
+  dimension.
+
+* :func:`~prysm.psf.encircled_energy_adjoint` and
+  :func:`~prysm.psf.ensquared_energy_adjoint` give the gradient with
+  respect to the PSF, including the estimated center when requested.
 
 i/o
 ---
@@ -345,7 +471,7 @@ New:
 Detectors
 ---------
 
-new :func:`~prysm.detector.apply_lut` function, and associated kwarg :code:`lut`
+New :func:`~prysm.detector.apply_lut` function, and associated kwarg :code:`lut`
 when initializing a :class:`~prysm.detector.Detector` instance.  This adds the
 capability to simulate detector nonlinearity that is homogeneous over the whole
 array via arbitrary mapping
@@ -380,7 +506,9 @@ Convenience methods to swap the backend to Cupy, pytorch, apple MLX, or MKL-FFT:
 
 There is no special support for either library beyond these functions.
 
-The math operations shim now exposes :attr:`prysm.mathops.linalg`.
+The math operations shim now exposes :attr:`prysm.mathops.linalg` and
+:attr:`prysm.mathops.sparse`.  The sparse backend uses :code:`scipy.sparse`
+on the CPU and :code:`cupyx.scipy.sparse` with CuPy.
 
 * :func:`~prysm.mathops.array_to_true_numpy` converts arrays from the above
   libraries into numpy arrays for plotting, serialization, etc.
@@ -408,6 +536,53 @@ Interferograms
 Geometry
 --------
 
+Anti-aliasing has been redesigned around signed distance.  Every shape now has
+a signed distance twin, negative inside the shape:
+
+* :func:`~prysm.geometry.circle_sdf`
+
+* :func:`~prysm.geometry.annulus_sdf`
+
+* :func:`~prysm.geometry.rectangle_sdf`
+
+* :func:`~prysm.geometry.rotated_ellipse_sdf`
+
+* :func:`~prysm.geometry.polygon_sdf` (arbitrary polygons, convex or not)
+
+* :func:`~prysm.geometry.regular_polygon_sdf`
+
+* :func:`~prysm.geometry.spider_sdf`
+
+* :func:`~prysm.geometry.rectangle_with_corner_fillets_sdf`
+
+:func:`~prysm.geometry.antialias` converts signed distance to pixel coverage (a
+gray edge, one pixel wide) at one evaluation per pixel, replacing
+supersample-and-bin workflows.  Shapes compose on distance before the ramp with
+:func:`~prysm.geometry.union`, :func:`~prysm.geometry.intersect`, and
+:func:`~prysm.geometry.subtract`.  For membership functions with no signed
+distance, :func:`~prysm.geometry.multisample` refines the edge pixels with
+correctly centered subsamples.
+
+Breaking changes:
+
+* :code:`truecircle` has been removed; use
+  :code:`antialias(circle_sdf(radius, r), dx)`.  The normalized-grid default
+  (dx inferred as 2/N) is gone with it; pass dx explicitly.
+
+* **The polarity of** :func:`~prysm.geometry.spider` **is inverted**: it now
+  returns the vane obscuration itself (1 on the vanes), not the surviving open
+  aperture.  Subtract it from a pupil with :code:`aperture & ~spider(...)`.
+  This makes every shape function return 1 inside its material, pairing each
+  with its signed distance twin.
+
+* The binary rasterizers are now thresholded signed distance
+  (:code:`sdf <= 0`).  :func:`~prysm.geometry.rotated_ellipse` returns bool
+  instead of float; edge pixels of :func:`~prysm.geometry.regular_polygon` and
+  :func:`~prysm.geometry.rectangle_with_corner_fillets` may shift by one pixel
+  vs v0.21 (Delaunay rasterization replaced by exact tests, which also removes
+  scipy from the module and makes it GPU-capable); the spider vane root is
+  round-capped where the vanes meet.
+
 New shapes available:
 
 * :func:`~prysm.geometry.annulus`
@@ -422,7 +597,7 @@ New function :func:`~prysm.coordinates.chebygauss_quadrature_xy` for generating
 optimally spaced spiral sampling patterns
 
 A suite of functions has been added for working with homographies, a type of 3D
-transformation that can used for projecting surfaces onto inclined planes and
+transformation that can be used for projecting surfaces onto inclined planes and
 other geometric manipulations:
 
 * :func:`~prysm.coordinates.sample_axis` generates common 1D sample
@@ -458,11 +633,34 @@ other geometric manipulations:
 * :func:`~prysm.coordinates.apply_homography` applies a homography to points
   prepared by :func:`pack_xy_to_homographic_points`
 
-* :func:`~prysm.coordinates.warp` for looking up distorted coordinates in an
-  image
-
 * :func:`~prysm.coordinates.solve_for_planar_homography` for calculating the
   homography that best maps two sets of corresponding points to each other
+
+
+Resampling
+----------
+
+Image resampling now lives in :mod:`prysm.resampling`.
+:class:`~prysm.resampling.CubicWarp` replaces :code:`warp` and
+:code:`resample_2d`.  It caches Catmull-Rom weights in a sparse matrix.
+Use :code:`op(image)` to sample and :code:`op.adjoint(gradient)` to
+accumulate gradients on the input grid.
+
+* :code:`CubicWarp(xnew, ynew, image.shape)` takes fractional pixel indices
+  and returns zero outside the image.
+* :meth:`~prysm.resampling.CubicWarp.from_coordinates` takes physical
+  coordinates in x, y order.  The axes may be unevenly spaced or descending.
+  Samples outside either axis return NaN and contribute no gradient.
+
+The :code:`RichData` methods :code:`exact_x`, :code:`exact_y`,
+:code:`exact_xy` and :code:`exact_polar` and
+:func:`~prysm.coordinates.uniform_cart_to_polar` now use the same cubic
+interpolation and NaN boundary behavior.  Azimuthal statistics ignore
+samples outside the image.
+
+For Fourier interpolation, construct a :class:`~prysm.resampling.FourierResampler`
+with the input shape and zoom.  Reuse the same operator for the forward
+and adjoint passes to share the transform bases.
 
 
 Thin Films
@@ -567,264 +765,52 @@ a module for thin-film coating design.
 x/optym
 -------
 
-This module is for (gradient-based) optimization with numerous optimizers.  The
-API is different to :code:`scipy.optimize`.  In scipy, you call :code:`minimize`
-in a fire-and-forget way.  The only way you can interact during optimization is
-via a callback function.  In optym, optimizers only know how to :code:`step()`
-and advance one iteration.  At the lowest level of usage, you could just call`
-step in a loop and access the optimizer and its internal state, and thing
-you are optimizing, on every iteration.  You could for example update a plot,
-or decide to stop if something in your model got astray.
+:mod:`prysm.x.optym` is a backend-agnostic toolkit for gradient-based
+optimization.  Unlike the fire-and-forget interface of
+:func:`scipy.optimize.minimize`, its optimizers expose a small :code:`step()`
+interface so applications can inspect state, update displays, checkpoint, or
+make stopping decisions on every iteration.  :code:`run_for` and
+:code:`run_until` provide the usual managed loops.
 
-The package also has a type called :code:`Governor`, which inspects the optimizer
-and its internal state on each iteration, and decides when to stop.  For example,
-one governor checks that the function has stopped decreasing to within a
-tolerance.  Another checks that the gradient has become ~0.
+A problem may be as small as a callable returning a scalar cost and gradient,
+or a :class:`~prysm.x.optym.problem.Problem` exposing reusable evaluations,
+Hessians, or Hessian-vector products.  Governors compose iteration, evaluation,
+function, gradient, step, and constraint stopping criteria.  The NumPy-like
+implementations support reduced precision and GPU execution when the numerical
+backend is changed.
 
-All of the optimizers are GPU-compatible and 32-bit compatible.  Many are able
-to run at 1000's of iterations per second on relatively inexpensive problems.
+Optimizer families include first-order adaptive methods, SciPy and native
+L-BFGS-B implementations, damped least squares with general constraints, and a
+strong-Wolfe line search.  The native L-BFGS-B implementation trades some
+Python overhead on small problems for reduced-precision and GPU support on
+large problems; the SciPy driver remains CPU-only.
 
-The basic building blocks are the user providing a minimal function
-:code:`cost(x) -> (f, g)` where f is the scalar cost function, and g is d/dx of f.
-This can be provided as a more formal :class:`~prysm.x.optym.problem.Problem`
-object which can be more computationally efficient with certain optimizers.
-This is driven to the minimum value of f using an optimizer.  Optimizers
-have a simple API: the user calls :code:`.step() -> (x, f, g)` to iterate
-one step, returning the value of the parameter vector, cost, and gradient
-*before* the step.  The new x vector is then accessible at :code:`optimizer.x`.
-In most cases, you will not step the optimizer directly; instead calling
-:func:`~prysm.x.optym.optimizers.run_until` to run until a stopping condition
-is met, or :func:`~prysm.x.optym.optimizers.run_for` to run for a fixed number
-of steps.  :code:`run_until` can be given any
-:class:`~prysm.x.optym.governor.Governor` to define one or more stopping condition.
-When multiple governors are given, the first of them to call stop will end iteration.
+Differentiable activations, continuous-to-discrete encoders, common loss
+functions, spatial-gradient operators, convergence plotting, and standard
+benchmark problems round out the toolkit.
 
-In addition to API level documentation that describes each of these items in
-detail, there are several new optimization-related tutorials and how-tos:
-
-* :doc:`../tutorials/Optimization Basics` for first onramp
-* :doc:`../how-tos/Differentiable Optical Models` to use the algorithmic
-  differentiation added in this release to optimize optical models
-* :doc:`../how-tos/Advanced Optimization with Problem and Governors` which
-  describes more advanced usage.
-
-A strong Wolfe conditions line searcher is available via
-:func:`~prysm.x.optym.linesearch.ls_strong_wolfe`.
-
-Optimizers
-^^^^^^^^^^^
-
-* :class:`~prysm.x.optym.optimizers.GradientDescent`
-
-* :class:`~prysm.x.optym.optimizers.AdaGrad`
-
-* :class:`~prysm.x.optym.optimizers.RMSProp`
-
-* :class:`~prysm.x.optym.optimizers.Adam`
-
-* :class:`~prysm.x.optym.optimizers.RAdam`
-
-* :class:`~prysm.x.optym.optimizers.Yogi`
-
-* :class:`~prysm.x.optym.optimizers.AdaMomentum`
-
-* :class:`~prysm.x.optym._prysm_lbfgsb.PrysmLBFGSB`
-
-* :class:`~prysm.x.optym._lbfgsb.CLBFGSB` (import LBFGSB; there is
-  a fortran77 driver and a C driver; LBFGSB aliases whichever your scipy install
-  has at import-time).
-
-* :class:`~prysm.x.optym.least_squares.DampedLeastSquares`
-
-LBFGSB is a wrapper around the low level scipy L-BFGS-B driver, in prysm's
-interface.  It wraps the Fortran optimizer for older versions of scipy,
-or the new C driver for newer versions of scipy.  PrysmLBFGSB is a bespoke,
-pure python/numpy/numpy-like implementation which is competitive in speed on
-large problems, and slower on very small problems due to python overheads.
-It supports reduced precision such as 32-bit, and can run on the GPU if the
-backend is swapped to CuPy.  The LBFGSB driver is CPU and 64-bit only.
-Damped Least Squares supports all lagrangian constraints, equality, greater
-than, less than.  All other optimizers support box constraints, l < x < u.
-
-The point of equality is approximately a thousand variables.  For smaller
-problems, PrysmLBFGSB is a factor of a few (2-5x) slower than the Scipy driver
-due to python overhead.  This may be reduced when using the python JIT
-:code:`PYTHON_JIT=1 python3.15 my_script.py`.
-
-The :code:`PrysmLBFGSB` uses some different methods of solving for the
-cauchy point and then performing subspace minimization.  It appears to be
-able to converge more reliably and in many cases in fewer iterations than
-the scipy L-BFGS-B driver.
-
-Governors
-^^^^^^^^^
-
-These are what trigger the end of iteration with
-:func:`~prysm.x.optym.optimizers.run_until`.
-
-Two are special or meta, and combine the others:
-
-* :class:`~prysm.x.optym.governors.AnyGovernor`; # stop when any of the other
-  governors are met
-
-* :class:`~prysm.x.optym.governors.AllGovernor`; # stop when all of the other
-  governors are met
-
-Ordinary governors:
-
-* :class:`~prysm.x.optym.governors.MaxIterations`; limit # of iterations
-
-* :class:`~prysm.x.optym.governors.FunctionTolerance`; # stop when :code:`f`
-  reaches a certain value
-
-* :class:`~prysm.x.optym.governors.GradientTolerance`; # stop when :code:`||g||`
-  reaches a certain value
-
-* :class:`~prysm.x.optym.governors.StepTolerance`; # stop when
-  :code:`||x_new - x_old||` reaches a certain value
-
-* :class:`~prysm.x.optym.governors.MaxEvaluations`; # stop when # of function
-  evaluations reaches a certain value
-
-* :class:`~prysm.x.optym.governors.ConstraintTolerance`; # stop when the
-  specified number of variables are pinned at a boundary
-
-The convergence may be plotted using
-:func:`~prysm.x.optym.plotting.plot_convergence`.
-
-Benchmark and sample problems
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-* :class:`~prysm.x.optym.sample_problems.SphereProblem`
-  or :func:`~prysm.x.optym.sample_problems.sphere`
-
-* :class:`~prysm.x.optym.sample_problems.RosenbrockProblem`
-  or :func:`~prysm.x.optym.sample_problems.rosenbrock`
-
-* :class:`~prysm.x.optym.sample_problems.RastriginProblem`
-  or :func:`~prysm.x.optym.sample_problems.rastrigin`
-
-* :class:`~prysm.x.optym.sample_problems.HimmelblauProblem`
-  or :func:`~prysm.x.optym.sample_problems.himmelblau`
-
-Problem forms of these come pre-populated with f, g, fg, h, and hvp methods.
-You can use them with optimizers, or use them as examples of building a Problem.
-
-
-Activation functions, discretizers, cost/loss functions, and operators are
-differentiable building blocks for building optimization problems:
-
-Activation functions and discretizers
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-* :class:`~prysm.x.optym.activation.Softmax`
-
-* :class:`~prysm.x.optym.activation.Tanh`
-
-* :class:`~prysm.x.optym.activation.Arctan`
-
-* :class:`~prysm.x.optym.activation.Softplus`
-
-* :class:`~prysm.x.optym.activation.Sigmoid`
-
-* :class:`~prysm.x.optym.activation.DiscreteEncoder`; a method of using Softmax
-  to softly quantize variables
-
-* :class:`~prysm.x.optym.activation.GumbelSoftmax`; softmax with gumbel
-  distribution stochastic noise
-
-
-Cost or loss functions
-^^^^^^^^^^^^^^^^^^^^^^^
-
-* :func:`~prysm.x.optym.cost.mean_square_error`
-* :func:`~prysm.x.optym.cost.bias_and_gain_invariant_error`
-* :func:`~prysm.x.optym.cost.negative_loglikelihood`
-
-operators
-^^^^^^^^^
-
-* :class:`~prysm.x.optym.operators.SpatialGradient2D`
+See the :doc:`optimization college <../05 - optimization college/index>` for
+guided examples, including differentiable optical models and advanced stopping
+policies.
 
 x/polarization
 --------------
 
-New module for Jones calculus and other polarization calculations. Included is
-an adapter that generalizes all routines within the propagation module to
-propagation of Jones states.  A tutorial is available at
-:doc:`../tutorials/Jones Calculus` and a How-To at
-:doc:`../how-tos/Polarized Propagation`.
-
-* :func:`~prysm.x.polarization.apply_polarization_optic`
-
-* :func:`~prysm.x.polarization.vector_vortex_retarder`
-
-Jones Vectors
-^^^^^^^^^^^^^^
-
-* :func:`~prysm.x.polarization.linear_pol_vector`
-
-* :func:`~prysm.x.polarization.circular_pol_vector`
-
-Jones Matrices
-^^^^^^^^^^^^^^^
-
-* :func:`~prysm.x.polarization.jones_rotation_matrix`
-
-* :func:`~prysm.x.polarization.linear_retarder`
-
-* :func:`~prysm.x.polarization.linear_diattenuator`
-
-* :func:`~prysm.x.polarization.linear_polarizer`
-
-* :func:`~prysm.x.polarization.half_wave_plate`
-
-* :func:`~prysm.x.polarization.quarter_wave_plate`
-
-Conversion to Mueller matrices and simple data reduction with Pauli spin
-matrices:
-
-* :func:`~prysm.x.polarization.jones_to_mueller`
-
-* :func:`~prysm.x.polarization.pauli_spin_matrix`
-
-* :func:`~prysm.x.polarization.pauli_coefficients`
+This new module provides Jones vectors and matrices for common polarization
+states and optics, vector-vortex retarders, Jones-to-Mueller conversion, and
+Pauli-basis reduction.  An adapter extends the propagation module to Jones
+states, allowing polarized fields to use the same propagation workflows as
+scalar fields.  See :doc:`../tutorials/Jones Calculus` and
+:doc:`../how-tos/Polarized Propagation` for usage.
 
 x/fibers
 --------
 
-New module with routines to parametrically study cylindrical step index fibers
-and wavesguides.  Contains functions to identify the :math:`LP_{\ell{}m}` modes
-of single and multi-mode fibers as well as evaluate them numerically.  Also
-contains the mode overlap integral used to model coupling of complex E-fields
-into fibers and waveguides.
-
-The main user-facing routines are:
-
-* :func:`~prysm.x.fibers.numerical_aperture`
-
-* :func:`~prysm.x.fibers.V`
-
-* :func:`~prysm.x.fibers.find_all_modes`
-
-* :func:`~prysm.x.fibers.compute_LP_modes`
-
-* :func:`~prysm.x.fibers.smf_mode_field`
-
-* :func:`~prysm.x.fibers.mode_overlap_integral`
-
-* :func:`~prysm.x.fibers.multimode_coupling`
-
-* :func:`~prysm.x.fibers.critical_angle`
-
-* :func:`~prysm.x.fibers.marcuse_mfr_from_V`
-
-* :func:`~prysm.x.fibers.petermann_mfr_from_V`
-
-The tutorial on :doc:`../tutorials/Single Mode Fibers` covers basic usage.
-Multimode fibers have the same as single mode except
-:func:`~prysm.x.fibers.compute_LP_modes` is used instead of
-:func:`~prysm.x.fibers.smf_mode_field`.
+This new module models cylindrical step-index fibers and waveguides.  It finds
+and evaluates single- and multimode :math:`LP_{\ell{}m}` modes, provides common
+mode-field-radius approximations, and computes overlap integrals and coupling
+of complex fields into guided modes.  See
+:doc:`../tutorials/Single Mode Fibers` for an introduction.
 
 x/psi, x/pdi, x/sri, x/shack_hartmann
 -------------------------------------
@@ -839,7 +825,7 @@ of wavefront phase as well as complex E-field.
 
 * Forward modeling of Phase Shifting Point Diffraction Interferometers, aka
   Medecki interferometers using :class:`~prysm.x.pdi.PSPDI` and the routines and
-  consants of x/psi
+  constants of x/psi
 
 * Forward modeling of Self-Referenced Interferometers (SRIs), which use a
   fiber to generate the reference wave using light from the input port using
@@ -870,9 +856,13 @@ x/dm
 * new Nout parameter that controls the amount of padding or cropping of the
   natural model resolution is done.  The behavior here is similar to PROPER
 
-* the forward model of the DM is now differentiable.
-  :func:`~prysm.x.dm.DM.render_adjoint` applies the adjoint of
-  :func:`~prysm.x.dm.DM.render`
+* :meth:`~prysm.x.dm.DM.render` combines translation, rotation and resizing
+  in one cached cubic interpolation.  This replaces Fourier shifting and
+  resizing.  Samples outside the input grid are now zero, so translations
+  no longer wrap around the array.
+
+* :meth:`~prysm.x.dm.DM.render_adjoint` uses the transpose of the same
+  interpolation matrix to propagate gradients back to the actuator commands.
 
 * rotation definitions have been changed, and a related bug that would cause a
   transposition of the DM surface for some rotations fixed.
@@ -881,328 +871,83 @@ x/dm
 x/raytracing
 ------------
 
-The sequential raytracing module has been substantially reworked.  The surface
-API is now built around explicit sag-shape objects and a simpler
-:code:`Surface` container instead of the previous factory/metaclass-heavy
-implementation.  Built-in shapes include planes, spheres, conics, off-axis
-conics, even aspheres, Forbes Q2D, Zernike, XY, Chebyshev, Jacobi, toroid, and
-biconic sags, with consistent :code:`F` / :code:`FFp` height-and-slope
-contracts.  The Spencer-and-Murty tracer now carries richer status information
-through apertures, interaction failures, gratings, and inactive rays.
+The experimental sequential raytracing package is effectively new in v0.22.
+It has grown from a low-level tracer into a system for building, analyzing,
+optimizing, and tolerancing complete optical prescriptions.  Users of the old
+experimental API should expect to migrate rather than update code piecemeal.
 
-A new :code:`OpticalSystem` wrapper provides an ergonomic sequential-system
-interface over the low-level surface list.  The lens structure itself lives in
-a :code:`LensData` container (rows of radius, thickness, material, aperture --
-the same spreadsheet mental model as commercial codes), and the system adds the
-metadata a trace needs: fields, wavelengths and spectral weights, an aperture
-specification (EPD, F/#, NA, ...), reference wavelength, stop index, and ray
-aiming policy.  The system's verbs are grouped into a handful of small
-namespaces rather than one flat method pile: :code:`sys.lens` (structure),
-:code:`sys.opt` (variables, constraints, optimization), :code:`sys.solve`
-(image distance, vignetting factors, aperture sizing -- solves that write
-state), :code:`sys.plot` (layouts, spot diagrams, ray and OPD fans, field
-curves), :code:`sys.analysis` (first order, wavefront, distortion, ...), and
-:code:`sys.tol` (sensitivity, Monte Carlo, wavefront-differential
-tolerancing).
+Prescriptions use a tabular :code:`LensData` model and an
+:code:`OpticalSystem` that owns fields, wavelengths, aperture definition,
+stop, and aiming policy.  Workflows are organized under :code:`sys.solve`,
+:code:`sys.analysis`, :code:`sys.plot`, :code:`sys.opt`, and :code:`sys.tol`.
+Surfaces combine explicit sag-shape objects with a unified :code:`Aperture`
+model for clipping and layout geometry.  The built-in shapes cover conventional
+and freeform optics, coordinate breaks, mirrors, and diffractive surfaces.
 
-Each surface carries one unified :code:`Aperture` object in place of the
-previous pile of semidiameter, bounding, and edge-drawing inputs: a clip
-predicate that actually vignettes rays, a drawn extent for layout plots, an
-oversize factor relating the two, and optional substrate and edge features for
-mirrors and mounted elements.  :code:`aperture=X` on a surface is shorthand
-for a circular clip of radius X, and :code:`sys.solve.apertures()` sizes the
-automatic extents from a trace of all fields.
+:code:`Field`, :code:`Sampling`, and :code:`launch` provide consistent chief,
+fan, and pupil-grid generation for finite or angular objects.  Launching
+supports paraxial and robust real-ray aiming, including vignetted pupils and
+tilted or decentered stops.  Registration is clip-independent, while the final
+trace remains responsible for physical aperture clipping and ray status.
 
-The launch and first-order layers have grown into reusable user APIs:
-:code:`Field` describes finite or angular object fields, :code:`Sampling`
-constructs chief-ray, fan, cross, rectangular, hexagonal, and radial-spiral
-pupil samplings, and :code:`launch` creates the corresponding ray bundles.
-The new paraxial solver reports system matrix quantities, image distance,
-effective focal length, front/back focal length, and a
-:code:`FirstOrderProperties` bundle.
+First-order properties use a differential, parabasal 4x4 model that works for
+finite conjugates, off-axis fields, and tilted or decentered systems, with the
+traditional scalar matrix walk retained as a fallback.  The production tracer
+adds explicit ray-status handling and safeguarded first-intersection recovery
+for difficult aspheres rather than silently accepting a wrong root.
 
-The user-facing first-order backend is now parabasal (firABCD-style):
-:code:`first_order(system, field=0, wavelength=None)` traces the field's
-chief ray with four launch tangents (dx, dy, du, dv) in its transverse
-sagittal/tangential frame via the forward-mode differential raytrace, and
-derives every first-order quantity from the resulting 4x4 parabasal ABCD —
-exact derivatives, not finite differences.  Quantities are natively x/y
-section separated (:code:`force_sym=True` collapses each pair to a scalar),
-and the report carries the raw 4x4 map on :code:`abcd`.  On the axial chief
-of a centered system it reproduces the scalar matrix walk to machine
-precision; off-axis it reports generalized-Coddington section quantities,
-finite-conjugate prescriptions get a conjugate-correct paraxial image
-(the matrix walk always reported the collimated-input rear focus), and
-tilted/decentered geometry — which the scalar walk rejects outright — is
-handled natively.  When the chief itself cannot trace, the report falls
-back to the YNU matrix walk and flags it via :code:`backend='ynu'`.  The
-scalar walk survives as internal machinery
-(:code:`paraxial.ynu_first_order`) for pupil resolution, lensdata solves,
-the paraxial tangent path, and that fallback.  :code:`field_curvature` and
-the :code:`FieldCurvature` design operand route through the same parabasal
-seam (their :code:`epd` / :code:`marginal_fraction` knobs are gone — the
-old real-ray zonal pair survives only as a regression oracle in the test
-suite), and :code:`launch` now warns, instead of failing, when a
-prescription carrying tilts/decenters is launched with paraxial ray aiming.
+Diffractive phase providers participate in the same trace as refractive and
+reflective surfaces, keeping ray deflection and optical path self-consistent.
+Their forward and adjoint derivatives are available to first-order analysis,
+optimization, and tolerancing.
 
-Newton surface intersections now carry a first-root guarantee on strong
-aspheres.  Each conic-seeded surface precomputes the max departure D of its
-sag from the seed conic over its characterized domain (bounding outer
-radius, else normalization radius, else the conic's own domain limit); a
-Newton root is accepted only within \|s - s_conic\| <= D/\|cos theta_inc\| of
-the conic root and inside the domain, so convergence onto the wrong sheet of
-a gull-wing asphere — which previously traced silently — is caught.  Rays
-failing the band (and rays whose seed conic misses while the real surface
-still intersects, banded about the ray's closest approach to the seed) get
-one deterministic rescue: the band is scanned for its first sign-changing
-segment and solved with a safeguarded bisection-Newton, refined leftward if
-an earlier crossing is certified, before being statused out.  Roots behind
-the ray are rejected at reflect/refract surfaces (eval surfaces and the
-signed launch segment are exempt), and surfaces whose departure slope is
-steep enough to admit multiple crossings inside the acceptance band warn at
-setup.  An exact companion-matrix polynomial root oracle pins the production
-stack on folded aspheres, rim grazers, and seed-missing rays in the test
-suite.
+The system includes the analyses expected of a lens-design environment:
+layouts, spots, ray and OPD fans, wavefront and Zernike results, field
+curvature, distortion, chromatic performance, and full-field maps.  It also
+provides variables, merit operands, constraints, aperture and vignetting
+solves, sensitivity analysis, Monte Carlo tolerancing, and high-level
+least-squares optimization.  Differential and adjoint raytracing provide exact
+gradients for supported analyses and design objectives, with finite differences
+as a fallback.
 
-Diffractive surfaces are now described by a phase-function protocol that
-mirrors the sag protocol of a Shape: a provider returns the diffractive phase
-in waves over the local surface coordinates, and the surface multiplies it by
-the wavelength to recover both the optical path it adds and the tangential
-optical-momentum kick it imparts, so the bent ray and the added OPL stay one
-self-consistent wavefront.  The classical ruled grating becomes
-:code:`LinearGrating`, the constant-gradient instance, and the legacy
-:code:`grating=(period, g_vec, order)` tuple still works (it coerces into one);
-polynomial and holographic phases are additive providers.  Forward
-(:code:`d_diffract`) and reverse (:code:`adj_diffract`) diffraction primitives
-differentiate the bend through the phase gradient and Hessian, so diffractive
-surfaces now participate fully in the differential and adjoint stacks
-(parabasal first order, sensitivity, optimization) instead of being refused.
+One notable migration detail is that design operands now describe a launch
+recipe -- field, wavelength, and pupil sampling -- instead of holding a frozen
+ray bundle.  Constraints are supplied in one :code:`constraints=` collection,
+with their bounds determining equality or inequality behavior.  This keeps
+optimization rays synchronized with the current prescription.
 
-Analysis, design, and tolerancing tools have been added around the tracer.
-Analysis routines now cover transverse ray aberration, wavefront OPD and
-Zernike fitting, distortion, field curvature, chromatic focal shift (real-ray
-or paraxial), and lateral color.
-The design layer introduces variable factories for curvature, radius, conic
-constant, indexed coefficients, position, and air/glass thickness; operands
-for RMS spot radius, ray height, boresight, EFL, BFL, paraxial image distance,
-wavefront RMS, Zernike coefficients, distortion, and field curvature; and a
-problem wrapper compatible with x/optym least-squares solvers.  The tolerance
-layer adds perturbation distributions, finite-difference sensitivity tables,
-and Monte Carlo tolerance runs.
+Zemax :code:`.zmx` and Code V :code:`.seq` readers can construct prysm
+prescriptions and resolve catalog glasses through the new materials layer.
+Aperture, vignetting, ray-status, and local/global coordinate semantics are
+shared across tracing, analysis, and layout plotting, including tilted and
+decentered systems.
 
-Optimization gradients now route through the adjoint differential raytrace
-automatically: when every objective operand of a :code:`Problem` supports
-adjoint seeding (RMS spot radius, wavefront RMS), the residual Jacobian comes
-from one forward trace plus one reverse sweep per operand instead of
-:code:`2 * n_params` finite-difference re-traces per iteration, and is exact
-to machine precision.  :code:`damped_least_squares` consults an optional
-:code:`residual_jacobian` method through its problem protocol, so any user
-problem can supply an analytic Jacobian; finite differences remain the
-fallback, and :code:`Problem(..., gradient='fd')` opts out.  A solve that
-terminates without convergence (violated constraints, exhausted line search)
-now emits a warning instead of silently updating the lens.
-
-Design operands now bind intent instead of rays: the ray-based operands
-(:code:`RmsSpotRadius`, :code:`WavefrontRMS`, :code:`RayHeightAt`,
-:code:`Boresight`, :code:`ZernikeCoefficient`) take a launch recipe
-:code:`(field, wavelength, sampling)` in place of the previous frozen
-:code:`(P, S)` bundle, with None defaults for the on-axis field, the system
-reference wavelength, and a hex(4) pupil sampling.  The bundle is launched
-lazily on every merit evaluation, so ray bundles re-aim through the moving
-pupil as the design changes during optimization (the adjoint Jacobian path
-treats the bundle launched at the current iterate as frozen).  This is a
-breaking change: operands no longer accept positional :code:`P, S` arrays.
-:code:`Problem` likewise replaces its :code:`equality_constraints=` /
-:code:`inequality_constraints=` keywords with a single :code:`constraints=`
-list whose operands route by their bounds: :code:`target=` makes an equality,
-:code:`min=` / :code:`max=` make inequalities.  New geometry operands
-:code:`TotalTrack` (Code V TTL) and :code:`Thickness` cover the common layout
-constraints.
-
-A high-level optimization API now mirrors the plotting sugar:
-:code:`sys.opt.problem(goal, ...)` assembles a :code:`Problem` by
-fanning goal items out over the system fields and wavelengths (with the
-system spectral weights), and :code:`sys.opt.optimize(...)` solves it
-in one shot, updating the lens in place.  Goals mix freely: strings name
-boxed operands (:code:`'spot'`, :code:`'wavefront'`), a Merit subclass fans
-out like the strings, a Merit instance passes through, and a bare callable
-:code:`f(system, cache) -> float` is wrapped.  The Code V
-:code:`aut; efl=100; ttl<100; go` becomes
-:code:`sys.opt.optimize('spot', constraints=[EFL(target=100), TotalTrack(max=100)])`.
-
-:code:`OpticalSystem` caches its paraxial common-mode work (first-order
-properties, entrance pupil location, equivalent entrance pupil diameter) in
-the same version-stamped store as the exit pupil, and the launch, analysis,
-and design layers consult those caches through the prescription seam; grid
-analyses and optimizer iterations no longer re-run a paraxial solve per ray
-bundle.  Pickup and solve resolution during compilation no longer bumps the
-lens edit version, so derived caches are not spuriously invalidated.
-
-Zemax :code:`.zmx` and Code V :code:`.seq` readers can now construct prysm
-surface prescriptions, including support code for glass-name lookup through
-the refractiveindex.info database (read directly from its YAML files, with the
-optional :code:`refractiveindex` package used only to download the database on
-first use).  The materials module also provides :code:`air`, :code:`vacuum`,
-:code:`glass`, and :code:`lookup` helpers, and parsing recognizes
-mirror/ambient special cases.
-
-Plotting has been expanded from simple ray-path views to prescription-aware
-optical layout plots, transverse ray aberration plots, wave-aberration fan
-plots, spot diagrams, and lens-outline construction for refractive groups.
-Geometric helpers for ray-plane, ray-sphere, ray-conic, line-intersection, and
-closest-approach calculations have been factored into small modules so surface
-intersection and analysis code share the same math.
-
-Per-field vignetting factors (Code V VUX / VLX / VUY / VLY, carried on
-:code:`Field`) now compress the launched pupil instead of masking it: each
-factor scales its side of every pupil sampling pattern by (1 - factor), so
-the bundle keeps its full length, the marginal rays ride the vignetted beam
-edge in layouts, and the center sample stays the chief ray.  Negative
-factors (pupil expansion) are honored rather than rejected.  Ray and OPD
-fan grids carry per-field pupil abscissas (:code:`RayFanGrid` /
-:code:`OPDFanGrid` replace :code:`pupil` with :code:`pupil_x` /
-:code:`pupil_y`): a vignetted fan spans only the transmitted part of the
-nominal pupil -- truncated, never renormalized to full width -- matching
-the presentation of commercial codes.  Previously the mask could change the
-bundle length, which broke the fan analyses outright for any vignetted
-field.
-
-Field-dependent curve analyses (field curvature, distortion, lateral color)
-no longer evaluate only the handful of explicitly defined system fields: when
-fields are omitted, :code:`field_sweep` generates a dense sweep (101 points by
-default, tunable with :code:`samples=`) from the smallest to the largest
-system field magnitude along the meridian of the largest field, so the curves
-plot smoothly.  Explicitly passed fields are honored verbatim.  A new
-full-field display, in the spirit of Code V FMA, complements the meridional
-curves with a 2D map over the whole field disc:
-:code:`analysis.full_field` evaluates a scalar metric (polychromatic,
-spectrally-weighted RMS spot radius; piston-removed RMS wavefront error in
-waves; percent distortion; or lateral color) on a Cartesian grid of field
-points spanning the field disc, and :code:`plotting.plot_full_field` /
-:code:`sys.plot.full_field` draw the resulting
-:code:`FullFieldGrid` as a color map.
-
-Several robustness fixes for real-world prescription files: the Code V reader
-parses :code:`CIR` clear-aperture records onto their surfaces.  Layout drawing
-skips a standalone stop or dummy plane (an ambient-to-ambient surface belongs
-to no lens element), truncates drawn ray paths at the surface where a ray was
-clipped or otherwise terminated, and no longer warns about a steep surface
-that cannot reach the element OD when that surface's own clear aperture
-intentionally caps the drawn zone.  A new :code:`sys.solve.vignetting`
-solves the vignetting factors against the system's own apertures and ray
-aiming: per field and per pupil side, an edge ray is bisected radially toward
-the chief until it transmits (:code:`Sampling.points` carries the per-sample
-scale through the launch machinery), and the resulting Code V factors are
-written onto the fields.  Every consumer -- layouts, fans, spots -- then
-launches through the ordinary vignetting compression with no special-casing,
-so layout rim rays ride just inside the limiting apertures and every drawn ray
-reaches the image plane, while the trace itself stays deterministic.
+For a guided tour of prescription construction, analysis, optimization,
+tolerancing, diffractive surfaces, coordinate breaks, file import, and the
+physical-optics bridge, see the
+:doc:`raytracing college <../06 - raytracing college/index>`.
 
 
 x/materials
 -----------
 
-New module for user-defined optical materials and glass catalogs.  The core
-library has always carried a handful of index models in
-:mod:`prysm.refractive`; this module is the home for everything else: real
-catalog glasses, measured dispersion data, models fit to your own samples, and
-the temperature, stress, and process variants of a material that tolerancing
-and as-built modeling need.  Everything in the module satisfies one small
-duck-typed contract, :class:`~prysm.x.materials.MaterialProtocol`: a material
-is a callable that returns the real index :code:`n(wvl_um)`, and carries
-:code:`nk(wvl_um)` for the complex index when absorption matters.  Because the
-contract is so small, the raytracing module consumes these materials directly —
-anything here can be dropped onto a surface, and the readers populate surfaces
-with them when they resolve a glass name.
+This new module provides a shared material protocol for raytracing and other
+optical models: a material returns refractive index versus wavelength and may
+also provide complex index for absorption.  Implementations cover constant,
+formula-based, tabulated, thermo-optic, model-glass, and infrared materials,
+including cryogenic CHARMS data.
 
-Material models
-^^^^^^^^^^^^^^^
+Catalog support includes Zemax :code:`.agf` files, refractiveindex.info, custom
+registries, and prioritized catalog chains.  Measured samples can be retained
+as tabulated data or fit to a dispersion model.  Composable wrappers describe
+temperature, stress, process, index-offset, and thickness-dependent variants
+for tolerance and as-built studies.  Convenience lookup functions resolve
+ambient media, mirrors, model-glass codes, and catalog names for prescription
+readers.
 
-* :class:`~prysm.x.materials.ConstantMaterial`; a fixed index, used for air,
-  vacuum, and ideal media
-
-* :class:`~prysm.x.materials.FormulaMaterial`; evaluates a named dispersion
-  formula (Sellmeier and the other refractiveindex.info / Zemax forms)
-
-* :class:`~prysm.x.materials.TabulatedMaterial` and
-  :class:`~prysm.x.materials.MaterialData`; interpolate measured n (and k) vs
-  wavelength
-
-* :class:`~prysm.x.materials.CHARMSCoefficientMaterial`,
-  :class:`~prysm.x.materials.CHARMSTableMaterial`, and
-  :class:`~prysm.x.materials.TemperatureSellmeierMaterial`; thermo-optic
-  (temperature-dependent) dispersion
-
-* :class:`~prysm.x.materials.IsothermalMaterial`; bind a thermo-optic
-  material to a fixed temperature so it answers the bare n(wvl) query the
-  ray trace makes
-
-* :func:`~prysm.x.materials.model_glass`; two-term Cauchy model glass
-  reproducing (nd, Vd) -- a designer's stand-in for a real glass.  The
-  prescription readers resolve 6-digit glass codes and Code V-style
-  nnn.nnn tokens to model glasses
-
-* the :code:`prysm.x.materials.infrared` module: NASA CHARMS cryogenic
-  dispersion data for silicon and germanium, Malitson sapphire, and a small
-  infrared catalog
-
-Catalogs
-^^^^^^^^
-
-* :class:`~prysm.x.materials.Catalog` and
-  :class:`~prysm.x.materials.CatalogChain` look glasses up by name, the chain
-  searching several catalogs in priority order
-
-* :func:`~prysm.x.materials.load_agf_catalog` and
-  :class:`~prysm.x.materials.AGFCatalog` read Zemax :code:`.agf` glass catalogs
-
-* :class:`~prysm.x.materials.RefractiveIndexCatalog` reads the
-  refractiveindex.info database directly from its YAML files (the optional
-  :code:`refractiveindex` package is used only to download the database on
-  first use); :func:`~prysm.x.materials.default_db_path` locates it
-
-* :class:`~prysm.x.materials.MaterialRegistry` for registering and recalling
-  your own named materials
-
-Fitting your own data
-^^^^^^^^^^^^^^^^^^^^^^
-
-* :func:`~prysm.x.materials.fit_material`; fit a dispersion model to measured
-  wavelength/index samples
-
-* :func:`~prysm.x.materials.from_samples`; build a tabulated material or fit a
-  model from samples, whichever is appropriate
-
-* :class:`~prysm.x.materials.FittedMaterial` and
-  :class:`~prysm.x.materials.FitReport` carry the fit and its quality
-
-Transforms
-^^^^^^^^^^
-
-These wrap any material to express an as-built or environmental variation,
-and compose freely:
-
-* :class:`~prysm.x.materials.TemperatureShiftedMaterial`
-
-* :class:`~prysm.x.materials.StressOpticMaterial`
-
-* :class:`~prysm.x.materials.ProcessVariantMaterial`
-
-* :class:`~prysm.x.materials.IndexOffsetMaterial`
-
-* :class:`~prysm.x.materials.ThicknessDependentMaterial`
-
-Convenience helpers
-^^^^^^^^^^^^^^^^^^^^
-
-* :func:`~prysm.x.materials.air` and :func:`~prysm.x.materials.vacuum`; the
-  ambient media as materials
-
-* :func:`~prysm.x.materials.glass`; resolve a glass name through a catalog or
-  the default database
-
-* :func:`~prysm.x.materials.lookup`; resolve a token to a callable material,
-  air, or the :code:`MIRROR` sentinel
+See the
+:doc:`materials and coatings college <../07 - materials and coatings college/index>`
+for catalog setup, fitting, environmental transforms, and use in raytracing.
 
 
 x/coatings
@@ -1216,137 +961,41 @@ bandpass and edge filters, and continuous-index rugates — and to plan its
 deposition.  It is built on the core TMM and is differentiated end to end, so a
 coating problem drops straight into :mod:`prysm.x.optym`.
 
-Field engine
-^^^^^^^^^^^^
+The field engine evaluates reflectance, transmittance, absorptance, and the
+internal field throughout a multilayer stack.  An O(N) reverse-mode adjoint
+provides exact thickness and index gradients.  Spectral and field-constrained
+merits can therefore target both external performance and quantities such as
+peak field at a delicate interface.
 
-A Macleod admittance / characteristic-matrix transfer matrix method that
-returns not only the stack reflectance and transmittance but the internal
-field at any depth, which the field-constrained merits and the monitoring
-simulation are built on:
+Design workflows include thickness refinement through :mod:`prysm.x.optym`,
+automatic needle synthesis, continuous-index rugate synthesis and
+discretization, and forward simulation of optical-monitoring deposition
+control.  Monitoring-error sensitivity can be used to select a useful monitor
+wavelength before a run.
 
-* :class:`~prysm.x.coatings.Stack`
-
-* :func:`~prysm.x.coatings.stack_characteristic_matrices`,
-  :func:`~prysm.x.coatings.forward_products`,
-  :func:`~prysm.x.coatings.backward_products`
-
-* :func:`~prysm.x.coatings.internal_fields`,
-  :func:`~prysm.x.coatings.field_at_depth`
-
-* :func:`~prysm.x.coatings.RTA` and :func:`~prysm.x.coatings.stack_rt`
-
-Differentiable engine
-^^^^^^^^^^^^^^^^^^^^^^
-
-An O(N) reverse-mode adjoint through the stack; the thickness and index
-gradients are exact to finite-difference precision:
-
-* :func:`~prysm.x.coatings.forward_eval`
-
-* :func:`~prysm.x.coatings.thickness_gradient`
-
-* :func:`~prysm.x.coatings.index_gradient`
-
-Merit functions
-^^^^^^^^^^^^^^^
-
-Spectral and field-constrained targets, the latter using the internal field
-so you can, e.g., keep the peak field off a delicate interface:
-
-* :class:`~prysm.x.coatings.Reflectance`,
-  :class:`~prysm.x.coatings.Transmittance`,
-  :class:`~prysm.x.coatings.LayerAbsorptance`
-
-* :class:`~prysm.x.coatings.FieldIntensityAtBoundary`,
-  :class:`~prysm.x.coatings.PeakFieldAtInterfaces`,
-  :class:`~prysm.x.coatings.FieldInLayer`
-
-* :class:`~prysm.x.coatings.MeritFunction` and
-  :func:`~prysm.x.coatings.as_merit` compose them
-
-Problem and refinement
-^^^^^^^^^^^^^^^^^^^^^^^
-
-* :class:`~prysm.x.coatings.CoatingProblem`; wraps a stack and its merits for
-  the x/optym optimizers
-
-* :func:`~prysm.x.coatings.refine`; refine layer thicknesses against a target,
-  returning a :class:`~prysm.x.coatings.CoatingResult`
-
-Needle synthesis
-^^^^^^^^^^^^^^^^
-
-Automatic design from scratch by inserting and growing thin "needle" layers:
-
-* :func:`~prysm.x.coatings.needle_function`,
-  :func:`~prysm.x.coatings.insert_needle`
-
-* :func:`~prysm.x.coatings.cleanup`; remove vanished layers
-
-* :func:`~prysm.x.coatings.synthesize`; the full needle loop, returning a
-  :class:`~prysm.x.coatings.NeedleResult`
-
-Deposition monitoring
-^^^^^^^^^^^^^^^^^^^^^^
-
-Forward modeling of optical-monitoring deposition control, including the error
-sensitivity that drives monitor-wavelength choice:
-
-* :func:`~prysm.x.coatings.monitoring_trace`,
-  :func:`~prysm.x.coatings.turning_points`
-
-* :func:`~prysm.x.coatings.level_cut`,
-  :func:`~prysm.x.coatings.cutoff_levels`
-
-* :func:`~prysm.x.coatings.simulate_run`
-
-* :func:`~prysm.x.coatings.monitoring_error_sensitivity`,
-  :func:`~prysm.x.coatings.choose_monitor_wavelength`
-
-Rugate / inhomogeneous-index synthesis
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Continuous index-vs-depth profiles, including inverse design of a profile from
-a target spectrum:
-
-* :func:`~prysm.x.coatings.sinusoidal_rugate`,
-  :func:`~prysm.x.coatings.rugate_period`,
-  :func:`~prysm.x.coatings.notch_wavelength`
-
-* :func:`~prysm.x.coatings.quintic_taper`,
-  :func:`~prysm.x.coatings.apodize`
-
-* :func:`~prysm.x.coatings.discretize_profile`; approximate a continuous
-  profile with discrete layers
-
-* :func:`~prysm.x.coatings.rugate_from_target`; inverse-design a profile from a
-  desired spectrum
+See the
+:doc:`materials and coatings college <../07 - materials and coatings college/index>`
+for stack analysis, refinement, synthesis, and deposition examples.
 
 
 Performance Optimizations
 =========================
 
 * :func:`~prysm.propagation.angular_spectrum_transfer_function` has been
-  optimized.  The new runtime is approximately the square root of that of the
-  old.  For example, on a 1024x1024 array, in version 0.21 this function took
-  31 ms on a desktop.  It now takes 4 ms for the same array size and output
+  optimized.  On one desktop, a 1024x1024 evaluation decreased from 31 ms in
+  v0.21 to 4 ms, approximately an 8x speedup.
 
 * :meth:`prysm.propagation.Wavefront.intensity` was made ~60% faster.
 
-* Matrix DFT and CTZ transforms for asymmetric axis sizes and rectangular arrays
-  have been optimized by a factor of 2-8x depending on how rectangular and how
-  asymmetric the array size is.
-
 * :func:`~prysm.geometry.rectangle` has been optimized when the rotation angle
-  is zero
+  is zero.
 
 * :func:`~prysm.geometry.rectangle` has been optimized when the coordinates are
-  exactly square/cartesian (not rotated)
+  exactly square/cartesian (not rotated).
 
-* :func:`~prysm.io.read_zygo_dat` now only performs big/little endian
-  conversions on phase arrays when necessary (little endian systems), which
-  creates a slight performance enhancement for big endian systems, such as apple
-  silicon
+* :func:`~prysm.io.read_zygo_dat` now skips phase byte-order conversion when
+  the host byte order already matches the file, producing a small speedup on
+  big-endian systems.
 
 
 Bug Fixes
@@ -1361,9 +1010,9 @@ Bug Fixes
   wrong pixel as the origin for normalization, when array sizes were odd.  This
   has been fixed
 
-* a bug in :code:`scipy.special.factorial2` has been fixed in a recent version.
+* A bug in :code:`scipy.special.factorial2` has been fixed in a recent version.
   Like all respectable software, prysm depended on that bug.  Q2D polynomials
-  would return NaN for m=1, n=0 (Q-coma) with scipy's bugfix.  This has been
+  would return NaN for m=1, n=0 (Q-coma) with SciPy's bugfix.  This has been
   corrected within prysm in this version, and Q-coma is no longer destined for
   NaN
 
@@ -1371,20 +1020,21 @@ Bug Fixes
   :func:`~prysm.polynomials.zernike.barplot_magnitudes` now apply axis labels to
   the correct axis when plotting on a figure with multiple axes
 
-* fixed a bug in :func:`prysm.psf.encircled_energy` where x,y axes were double
-  meshgrided
+* :func:`prysm.psf.encircled_energy` now uses the real part of the OTF.
+  Taking its magnitude discarded image displacement and contrast reversals.
+  The frequency spacing is computed separately for each axis of rectangular
+  PSF arrays.
 
 * Non-square arrays now work properly in :func:`~prysm.io.read_codev_gridint`
   and :func:`~prysm.io.write_codev_gridint`
 
-* :meth:`~prysm.interferogram.Interferogram.strip_latcal` no longer fails to
-  work properly
+* :meth:`~prysm.interferogram.Interferogram.strip_latcal` now works correctly.
 
-* :func:`~prysm.bayer.demosaic_malvar` had a scaling error for the blue channel
-  corrected.
+* Corrected a blue-channel scaling error in
+  :func:`~prysm.bayer.demosaic_malvar`.
 
-* :mod:`prysm.polynomials.cheby` functions now are scaled properly when
-  called on N dimensional coordinate arrays
+* :mod:`prysm.polynomials.cheby` functions are now scaled correctly when
+  called on N-dimensional coordinate arrays.
 
 * A latent bug in :func:`~prysm.polynomials.xy.xy_seq` was also fixed: the
   internal monomial table was generated from
@@ -1427,10 +1077,9 @@ extremely old, had incomplete test coverage, and is rarely used:
 
 * sample Trioptics mht and txt files
 
-Within the geometry module, all functions now use homogeneous names of x, y, r,
-and t for arguments.  The :func:`~prysm.geometry.circle` and
-:func:`~prysm.geometry.truecircle` routines have had some of their arguments
-renamed.
+Within the geometry module, functions now consistently use x, y, r, and t for
+coordinate arguments.  Some arguments to :func:`~prysm.geometry.circle` have
+therefore been renamed.
 
 The following functions have been removed from the polynomials submodule:
 
@@ -1441,25 +1090,23 @@ The following functions have been removed from the polynomials submodule:
 * sum_of_xy_modes
 
 They assumed strict separability of the two axes, with no cross terms.  This can
-be acheived by having terms where only m or n is positive in the new XY
+be achieved by having terms where only m or n is positive in the new XY
 routines.  In general, suppressing cross terms artificially is not intended and
 the functions have been removed to avoid confusion.
 
-The degredations module has been modernized, and two bugs have been fixed in
+The degradations module has been modernized, and two bugs have been fixed in
 doing so.  The magnitude of jitter now matches more common modern formalisms,
 and is twice as large for the same "scale" parameter previously.  The smear
 parametrization has been modified from (mag,ang) to (mag x, mag y).  Pass
 width=0 or height=0 for monodirectional smear.  This also corrects a bug, in
-which only the diagonal elements of the transfer function were corectly
+which only the diagonal elements of the transfer function were correctly
 populated with sinc() when rotation != 0 previously.
+The historical misspelling ``prysm.degredations`` remains as a compatibility
+alias; new code should import ``prysm.degradations``.
 
-Encircled Energy related functions have been moved from the psf module to the
-otf module:
-
-* :func:`prysm.psf.encircled_energy` => :func:`prysm.otf.encircled_energy`
-
-* :func:`prysm.psf._analytical_encircled_energy` =>
-  :func:`prysm.otf.analytical_encircled_energy_circular_aperture`
+The analytical expression for encircled energy of a circular aperture is
+available as :func:`prysm.psf.analytical_encircled_energy_circular_aperture`.
+The encircled energy functions remain importable from ``prysm.otf``.
 
 :func:`prysm.io.read_zygo_dat` was reworked to improve code reuse with the new
 write function.  In doing so, some of the nesting in the dictionary
