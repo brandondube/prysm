@@ -1127,3 +1127,318 @@ def read_codev_bsp(fn, sep=','):
     arr = np.genfromtxt(fn, skip_header=total_lines_skipped, delimiter=sep)
     assert arr.shape == array_dim, 'array size must match header'
     return (dx, dy), xyoffset, arr
+
+_ZEMAX_GRID_UNIT_MM = (1.0, 10.0, 25.4, 1000.0)
+
+
+def _parse_zemax_grid(file):
+    """Parse a Zemax grid file into header values and raw data records.
+
+    The return value is (nx, ny, delx, dely, unitflag, xdec, ydec, values,
+    nodata); values is an (nx*ny, 4) array in file units and nodata is an
+    (nx*ny,) boolean mask that is True for invalid points.
+
+    """
+    if hasattr(file, 'read'):
+        text = file.read()
+        if isinstance(text, bytes):
+            text = text.decode('utf-8-sig')
+    else:
+        with open(file, 'r', encoding='utf-8-sig') as fid:
+            text = fid.read()
+    text = text.lstrip('\ufeff')
+
+    header = None
+    records = []
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith('!'):
+            continue
+        if header is None:
+            header = line.split()
+            header_line = lineno
+        else:
+            records.append((lineno, line.split()))
+
+    if header is None:
+        raise ValueError('Zemax grid file contains no header')
+    if len(header) != 7:
+        raise ValueError(
+            f'Zemax grid header (line {header_line}) must contain 7 values, found {len(header)}'
+        )
+    try:
+        nx, ny = int(header[0]), int(header[1])
+        delx, dely = float(header[2]), float(header[3])
+        unitflag = int(header[4])
+        xdec, ydec = float(header[5]), float(header[6])
+    except ValueError as e:
+        raise ValueError(
+            f'Zemax grid header (line {header_line}) contains a non-numeric value'
+        ) from e
+
+    if nx < 1 or ny < 1:
+        raise ValueError('Zemax grid header must specify positive nx and ny')
+    if unitflag not in range(len(_ZEMAX_GRID_UNIT_MM)):
+        raise ValueError(f'Zemax grid unitflag must be 0, 1, 2, or 3, got {unitflag}')
+    if not all(math.isfinite(v) for v in (delx, dely, xdec, ydec)):
+        raise ValueError('Zemax grid header contains a non-finite spacing or decenter')
+    if delx == 0 or dely == 0:
+        raise ValueError('Zemax grid spacings must be nonzero')
+
+    expected = nx * ny
+    if len(records) != expected:
+        raise ValueError(
+            f'Zemax grid header declares {nx} x {ny} = {expected} points, '
+            f'but the file contains {len(records)} data rows'
+        )
+
+    values = truenp.empty((expected, 4), dtype=truenp.float64)
+    nodata = truenp.zeros(expected, dtype=bool)
+    for i, (lineno, fields) in enumerate(records):
+        if len(fields) not in (4, 5):
+            raise ValueError(
+                f'Zemax grid data line {lineno} must contain 4 or 5 values, found {len(fields)}'
+            )
+        try:
+            values[i] = [float(v) for v in fields[:4]]
+            if len(fields) == 5:
+                nodata[i] = int(fields[4]) != 0
+        except ValueError as e:
+            raise ValueError(
+                f'Zemax grid data line {lineno} contains a non-numeric value'
+            ) from e
+    return nx, ny, delx, dely, unitflag, xdec, ydec, values, nodata
+
+
+def _read_zemax_grid(file, kind):
+    """Read a Zemax grid and convert it to prysm units and array conventions."""
+    nx, ny, delx, dely, unitflag, xdec, ydec, values, nodata = _parse_zemax_grid(file)
+    unit = _ZEMAX_GRID_UNIT_MM[unitflag]
+    # OpticStudio uses the magnitude of delx and dely; the sign is ignored.
+    dx, dy = abs(delx) * unit, abs(dely) * unit
+    xdec, ydec = xdec * unit, ydec * unit
+
+    data = np.asarray(values, dtype=config.precision).reshape((ny, nx, 4))
+    data = np.flipud(data)  # file is +y to -y; prysm arrays are y-up
+    invalid = np.flipud(np.asarray(nodata).reshape((ny, nx)))
+
+    if kind == 'sag':
+        # sag and the mixed derivative have dimensions of length
+        z = data[..., 0] * unit
+        dzdx, dzdy = data[..., 1], data[..., 2]
+        d2 = data[..., 3] / unit
+    else:
+        # phase is radians; only the derivatives scale with the unitflag
+        z = data[..., 0]
+        dzdx, dzdy = data[..., 1] / unit, data[..., 2] / unit
+        d2 = data[..., 3] / unit**2
+
+    for arr in (z, dzdx, dzdy, d2):
+        arr[invalid] = np.nan
+        arr[~np.isfinite(arr)] = np.nan
+
+    x = (np.arange(nx, dtype=config.precision) - (nx - 1) / 2) * dx + xdec
+    y = (np.arange(ny, dtype=config.precision) - (ny - 1) / 2) * dy + ydec
+    meta = {'dx': dx, 'dy': dy, 'xdec': xdec, 'ydec': ydec, 'unitflag': unitflag}
+    return {kind: z, 'dzdx': dzdx, 'dzdy': dzdy, 'd2zdxdy': d2,
+            'x': x, 'y': y, 'meta': meta}
+
+
+def read_zemax_gridsag(file):
+    """Read a Zemax Grid Sag ASCII (.DAT) file.
+
+    Parameters
+    ----------
+    file : str, path_like, or file_like
+        path to, or readable text stream containing, a Grid Sag file.
+
+    Returns
+    -------
+    dict
+        dictionary with keys 'sag' (mm), 'dzdx' and 'dzdy' (dimensionless),
+        'd2zdxdy' (1/mm), 'x' and 'y' (mm), and 'meta' (header values dx,
+        dy, xdec, ydec in mm, and unitflag).  Arrays have shape (ny, nx),
+        rows are y and columns are x, with y increasing upward.
+
+    Notes
+    -----
+    Zemax stores rows from +y to -y starting at the (-x, +y) corner; the
+    rows are flipped here into prysm's y-up convention.  unitflag scales
+    lengths and the mixed derivative, but not dimensionless first
+    derivatives.  Records with a nonzero nodata flag, and any non-finite
+    values, are returned as NaN.  OpticStudio requires at least 5 points in
+    x and y, but smaller grids are accepted when reading.
+
+    """
+    return _read_zemax_grid(file, 'sag')
+
+
+def read_zemax_gridphase(file):
+    """Read a Zemax Grid Phase ASCII (.DAT) file.
+
+    Parameters
+    ----------
+    file : str, path_like, or file_like
+        path to, or readable text stream containing, a Grid Phase file.
+
+    Returns
+    -------
+    dict
+        dictionary with keys 'phase' (radians), 'dzdx' and 'dzdy'
+        (radians/mm), 'd2zdxdy' (radians/mm^2), 'x' and 'y' (mm), and 'meta'
+        (as in read_zemax_gridsag).  Arrays have shape (ny, nx), rows are y
+        and columns are x, with y increasing upward.
+
+    Notes
+    -----
+    The file layout is shared with Grid Sag.  Phase is not scaled by
+    unitflag; spacing, decenter, and derivatives are.  Nonzero nodata flags
+    and non-finite values become NaN; see read_zemax_gridsag for row order.
+
+    """
+    return _read_zemax_grid(file, 'phase')
+
+
+def _write_zemax_grid(file, values, kind, dx, dy, unitflag, xdec, ydec,
+                      dzdx, dzdy, d2zdxdy, comment):
+    """Write a Zemax grid file from prysm-convention arrays."""
+    values = np.asarray(values, dtype=config.precision)
+    if values.ndim != 2:
+        raise ValueError('Zemax grid data must be a 2D array')
+    ny, nx = values.shape
+    if nx < 5 or ny < 5:
+        raise ValueError('Zemax grids must contain at least 5 points in x and y')
+    try:
+        unitflag = int(unitflag)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f'Zemax grid unitflag must be 0, 1, 2, or 3, got {unitflag}') from e
+    if unitflag not in range(len(_ZEMAX_GRID_UNIT_MM)):
+        raise ValueError(f'Zemax grid unitflag must be 0, 1, 2, or 3, got {unitflag}')
+    if dy is None:
+        dy = dx
+    dx, dy, xdec, ydec = float(dx), float(dy), float(xdec), float(ydec)
+    if not all(math.isfinite(v) for v in (dx, dy, xdec, ydec)):
+        raise ValueError('dx, dy, xdec, and ydec must be finite')
+    if dx <= 0 or dy <= 0:
+        raise ValueError('dx and dy must be positive')
+    unit = _ZEMAX_GRID_UNIT_MM[unitflag]
+
+    derivatives = []
+    for name, arr in (('dzdx', dzdx), ('dzdy', dzdy), ('d2zdxdy', d2zdxdy)):
+        if arr is None:
+            arr = np.zeros(values.shape, dtype=config.precision)
+        else:
+            arr = np.asarray(arr, dtype=config.precision)
+            if arr.shape != values.shape:
+                raise ValueError(f'{name} must have the same shape as the grid data')
+        derivatives.append(arr)
+
+    data = np.stack((values, *derivatives), axis=-1)
+    data = np.flipud(data)  # prysm arrays are y-up; Zemax files are +y to -y
+    if kind == 'sag':
+        data[..., 0] = data[..., 0] / unit
+        data[..., 3] = data[..., 3] * unit
+    else:
+        data[..., 1] = data[..., 1] * unit
+        data[..., 2] = data[..., 2] * unit
+        data[..., 3] = data[..., 3] * unit**2
+    # non-finite inputs and values that overflow during conversion are invalid
+    invalid = ~np.isfinite(data).all(axis=-1)
+    data[invalid] = 0
+
+    header = (f'{nx} {ny} {dx / unit:.17g} {dy / unit:.17g} {unitflag} '
+              f'{xdec / unit:.17g} {ydec / unit:.17g}')
+    lines = []
+    if comment is not None:
+        lines.extend(f'! {line}' if line else '!' for line in str(comment).splitlines())
+    lines.append(header)
+    for row, flag in zip(data.reshape(-1, 4).tolist(), invalid.reshape(-1).tolist()):
+        lines.append(f'{row[0]:.17g} {row[1]:.17g} {row[2]:.17g} {row[3]:.17g} {int(flag)}')
+    text = '\n'.join(lines) + '\n'
+
+    if hasattr(file, 'write'):
+        file.write(text)
+    else:
+        with open(file, 'w', encoding='utf-8', newline='\n') as fid:
+            fid.write(text)
+
+
+def write_zemax_gridsag(file, sag, dx, dy=None, unitflag=0, xdec=0., ydec=0.,
+                        dzdx=None, dzdy=None, d2zdxdy=None, comment=None):
+    """Write a Zemax Grid Sag ASCII (.DAT) file.
+
+    Parameters
+    ----------
+    file : str, path_like, or file_like
+        path to, or writable text stream for, the output file.
+    sag : ndarray, shape (ny, nx)
+        sag values added to the surface's base sag, in mm.  Rows are y and
+        columns are x, with y increasing upward.
+    dx : float
+        sample spacing in x, in mm.
+    dy : float, optional
+        sample spacing in y, in mm; defaults to dx.
+    unitflag : int, optional
+        0 for mm (default), 1 for cm, 2 for inches, or 3 for meters.
+    xdec, ydec : float, optional
+        x and y decenter of the grid relative to the base surface, in mm.
+    dzdx, dzdy : ndarray, optional
+        dimensionless first derivatives of the sag; must match sag's shape.
+    d2zdxdy : ndarray, optional
+        mixed second derivative of the sag, in 1/mm; must match sag's shape.
+    comment : str, optional
+        comment written at the top of the file, prefixed by '!'.
+
+    Notes
+    -----
+    Arrays follow prysm's y-up convention and are flipped into Zemax's row
+    order.  Omitted derivatives are written as zero; OpticStudio estimates
+    them if all are zero.  A point with any non-finite value is written as
+    zeros with its nodata flag set and is read back as NaN.  Zemax requires
+    at least 5 points in x and y.
+
+    """
+    _write_zemax_grid(file, sag, 'sag', dx, dy, unitflag, xdec, ydec,
+                      dzdx, dzdy, d2zdxdy, comment)
+
+
+def write_zemax_gridphase(file, phase, dx, dy=None, unitflag=0, xdec=0., ydec=0.,
+                          dzdx=None, dzdy=None, d2zdxdy=None, comment=None):
+    """Write a Zemax Grid Phase ASCII (.DAT) file.
+
+    Parameters
+    ----------
+    file : str, path_like, or file_like
+        path to, or writable text stream for, the output file.
+    phase : ndarray, shape (ny, nx)
+        phase in radians.  Rows are y and columns are x, with y increasing
+        upward.
+    dx : float
+        sample spacing in x, in mm.
+    dy : float, optional
+        sample spacing in y, in mm; defaults to dx.
+    unitflag : int, optional
+        0 for mm (default), 1 for cm, 2 for inches, or 3 for meters.  Only
+        spacing, decenter, and derivatives are scaled; phase is in radians.
+    xdec, ydec : float, optional
+        x and y decenter of the grid relative to the surface vertex, in mm.
+    dzdx, dzdy : ndarray, optional
+        first derivatives of the phase, in radians/mm; must match phase's
+        shape.
+    d2zdxdy : ndarray, optional
+        mixed second derivative of the phase, in radians/mm^2; must match
+        phase's shape.
+    comment : str, optional
+        comment written at the top of the file, prefixed by '!'.
+
+    Notes
+    -----
+    Arrays follow prysm's y-up convention and are flipped into Zemax's row
+    order.  Omitted derivatives are written as zero; OpticStudio estimates
+    them if all are zero.  A point with any non-finite value is written as
+    zeros with its nodata flag set and is read back as NaN.  Zemax requires
+    at least 5 points in x and y.
+
+    """
+    _write_zemax_grid(file, phase, 'phase', dx, dy, unitflag, xdec, ydec,
+                      dzdx, dzdy, d2zdxdy, comment)
